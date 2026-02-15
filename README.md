@@ -6,11 +6,14 @@ Automated visual inspection system for identifying defects in plastic bottles us
 
 This system uses YOLOv8 object detection to automatically detect and classify defective bottles in real-time. Designed for quality control in manufacturing environments.
 
+![Training Results](assets/defectdetectionscreenie.png)
+
 ## Training (image collection)
 
 - images were collected by me and annotated in YOLO format
 - dataset config: `dataset/data.yaml`
 - classes are defined by the trained model and `dataset/data.yaml`
+- trained on external Google Colab for GPU access
 
 ## Defect classes
 - `good`
@@ -30,7 +33,7 @@ The custom YOLOv8n model achieves >99% mAP@0.5 on an 80/20 stratified train/val 
 - Single capture environment may not generalize to diverse production settings
 - Model performance on real-world manufacturing data remains to be validated
 
-**Future Work:**
+**WIP:**
 - Expand dataset across multiple environments and bottle types
 - Implement more robust tracking algorithm
 - K-fold cross-validation to better assess model robustness
