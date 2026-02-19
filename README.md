@@ -1,16 +1,16 @@
 # Real-Time Bottle Defect Detection System
 
-Automated visual inspection system for identifying defects in plastic bottles using YOLO-based computer vision.
+Automated visual inspection system for identifying defects in Kirkland plastic bottles using YOLO-based computer vision.
 
 ## Overview
 
-This system uses YOLOv8 object detection to automatically detect and classify defective bottles in real-time. Designed for quality control in manufacturing environments.
+This system uses YOLOv8 object detection and Bytetrack object tracking to automatically detect and classify defective bottles in real-time. Designed for quality control in manufacturing line environments.
 
 ![Training Results](assets/defectdetectionscreenie.png)
 
 ## Training (image collection)
 
-- images were collected by me and annotated in YOLO format
+- images were collected by me and annotated in YOLO format using Roboflow
 - dataset config: `dataset/data.yaml`
 - classes are defined by the trained model and `dataset/data.yaml`
 - trained on external Google Colab for GPU access
@@ -35,9 +35,7 @@ The custom YOLOv8n model achieves >99% mAP@0.5 on an 80/20 stratified train/val 
 
 **WIP:**
 - Expand dataset across multiple environments and bottle types
-- Implement more robust tracking algorithm
 - K-fold cross-validation to better assess model robustness
-- Add hard-negative examples to reduce false positives
 
 ## Setup
 
