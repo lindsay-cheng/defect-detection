@@ -6,7 +6,9 @@ Automated visual inspection system for identifying defects in Kirkland plastic b
 
 This system uses YOLOv8 object detection and Bytetrack object tracking to automatically detect and classify defective bottles in real-time. Designed for quality control in manufacturing line environments.
 
-![Training Results](assets/defectdetectionscreenie.png)
+[![Demo video](assets/thumbnail.png)](https://www.youtube.com/watch?v=Nh-hHzurprs)
+*Click to Watch Demo*
+
 
 ## Training (image collection)
 
@@ -16,6 +18,7 @@ This system uses YOLOv8 object detection and Bytetrack object tracking to automa
 - trained on external Google Colab for GPU access
 
 ## Defect classes
+
 - `good`
 - `low_water`
 - `no_cap`
