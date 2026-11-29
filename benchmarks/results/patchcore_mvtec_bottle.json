@@ -1,0 +1,348 @@
+{
+  "dataset": {
+    "name": "MVTec AD bottle",
+    "train_normal": 209,
+    "test_total": 83,
+    "test_normal": 20,
+    "test_defect": 63,
+    "defect_types": [
+      "broken_large",
+      "broken_small",
+      "contamination"
+    ]
+  },
+  "pareto_sweep": [
+    {
+      "backbone": "wide_resnet50_2",
+      "coreset_ratio": 0.25,
+      "bank_patches": 40964,
+      "feature_dim": 1024,
+      "bank_mb": 160.02,
+      "coreset_fit_sec": 111.12,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9862,
+      "f1_max": 1.0,
+      "f1_threshold": 1.4955,
+      "latency_mps": {
+        "p50_ms": 139.02,
+        "p95_ms": 172.76,
+        "p99_ms": 184.53,
+        "fps_p50": 7.2
+      }
+    },
+    {
+      "backbone": "wide_resnet50_2",
+      "coreset_ratio": 0.1,
+      "bank_patches": 16386,
+      "feature_dim": 1024,
+      "bank_mb": 64.01,
+      "coreset_fit_sec": 46.92,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9863,
+      "f1_max": 1.0,
+      "f1_threshold": 1.5541,
+      "latency_mps": {
+        "p50_ms": 118.58,
+        "p95_ms": 203.08,
+        "p99_ms": 236.07,
+        "fps_p50": 8.4
+      }
+    },
+    {
+      "backbone": "wide_resnet50_2",
+      "coreset_ratio": 0.05,
+      "bank_patches": 8193,
+      "feature_dim": 1024,
+      "bank_mb": 32.0,
+      "coreset_fit_sec": 31.49,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9862,
+      "f1_max": 1.0,
+      "f1_threshold": 1.5687,
+      "latency_mps": {
+        "p50_ms": 79.26,
+        "p95_ms": 142.02,
+        "p99_ms": 190.41,
+        "fps_p50": 12.6
+      }
+    },
+    {
+      "backbone": "wide_resnet50_2",
+      "coreset_ratio": 0.01,
+      "bank_patches": 1639,
+      "feature_dim": 1024,
+      "bank_mb": 6.4,
+      "coreset_fit_sec": 4.85,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9856,
+      "f1_max": 1.0,
+      "f1_threshold": 1.5704,
+      "latency_mps": {
+        "p50_ms": 51.28,
+        "p95_ms": 67.01,
+        "p99_ms": 69.77,
+        "fps_p50": 19.5
+      }
+    },
+    {
+      "backbone": "resnet18",
+      "coreset_ratio": 1.0,
+      "bank_patches": 163856,
+      "feature_dim": 384,
+      "bank_mb": 240.02,
+      "coreset_fit_sec": 0.0,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9783,
+      "f1_max": 1.0,
+      "f1_threshold": 1.6102,
+      "latency_mps": {
+        "p50_ms": 572.48,
+        "p95_ms": 833.16,
+        "p99_ms": 877.08,
+        "fps_p50": 1.7
+      }
+    },
+    {
+      "backbone": "resnet18",
+      "coreset_ratio": 0.1,
+      "bank_patches": 16386,
+      "feature_dim": 384,
+      "bank_mb": 24.0,
+      "coreset_fit_sec": 49.79,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.978,
+      "f1_max": 1.0,
+      "f1_threshold": 1.6159,
+      "latency_mps": {
+        "p50_ms": 64.42,
+        "p95_ms": 73.74,
+        "p99_ms": 75.05,
+        "fps_p50": 15.5
+      }
+    },
+    {
+      "backbone": "resnet18",
+      "coreset_ratio": 0.05,
+      "bank_patches": 8193,
+      "feature_dim": 384,
+      "bank_mb": 12.0,
+      "coreset_fit_sec": 24.08,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9778,
+      "f1_max": 1.0,
+      "f1_threshold": 1.6951,
+      "latency_mps": {
+        "p50_ms": 35.02,
+        "p95_ms": 40.16,
+        "p99_ms": 41.63,
+        "fps_p50": 28.6
+      }
+    },
+    {
+      "backbone": "resnet18",
+      "coreset_ratio": 0.01,
+      "bank_patches": 1639,
+      "feature_dim": 384,
+      "bank_mb": 2.4,
+      "coreset_fit_sec": 4.79,
+      "image_auroc": 1.0,
+      "pixel_auroc": 0.9775,
+      "f1_max": 1.0,
+      "f1_threshold": 1.7436,
+      "latency_mps": {
+        "p50_ms": 23.56,
+        "p95_ms": 37.49,
+        "p99_ms": 63.76,
+        "fps_p50": 42.4
+      }
+    }
+  ],
+  "runtime_benchmarks": [
+    {
+      "config": "wide_resnet50_2_r10",
+      "cpu": {
+        "p50_ms": 125.98,
+        "p95_ms": 177.3,
+        "p99_ms": 192.0,
+        "fps_p50": 7.9
+      },
+      "mps": {
+        "p50_ms": 134.05,
+        "p95_ms": 227.71,
+        "p99_ms": 244.37,
+        "fps_p50": 7.5
+      },
+      "coreml_fp16_cpu_knn": {
+        "p50_ms": 73.12,
+        "p95_ms": 170.94,
+        "p99_ms": 181.52,
+        "fps_p50": 13.7
+      },
+      "coreml_fp16_mps_knn": {
+        "p50_ms": 85.49,
+        "p95_ms": 111.07,
+        "p99_ms": 120.16,
+        "fps_p50": 11.7
+      },
+      "coreml_fp16_image_auroc": 1.0,
+      "speedup_coreml_cpu_knn_vs_cpu": 1.72
+    },
+    {
+      "config": "wide_resnet50_2_r01",
+      "cpu": {
+        "p50_ms": 80.99,
+        "p95_ms": 139.4,
+        "p99_ms": 149.7,
+        "fps_p50": 12.3
+      },
+      "mps": {
+        "p50_ms": 48.82,
+        "p95_ms": 51.34,
+        "p99_ms": 52.37,
+        "fps_p50": 20.5
+      },
+      "coreml_fp16_cpu_knn": {
+        "p50_ms": 14.47,
+        "p95_ms": 18.93,
+        "p99_ms": 24.35,
+        "fps_p50": 69.1
+      },
+      "coreml_fp16_mps_knn": {
+        "p50_ms": 14.81,
+        "p95_ms": 29.72,
+        "p99_ms": 31.36,
+        "fps_p50": 67.5
+      },
+      "coreml_fp16_image_auroc": 1.0,
+      "speedup_coreml_cpu_knn_vs_cpu": 5.6
+    },
+    {
+      "config": "resnet18_r10",
+      "cpu": {
+        "p50_ms": 57.13,
+        "p95_ms": 99.11,
+        "p99_ms": 145.65,
+        "fps_p50": 17.5
+      },
+      "mps": {
+        "p50_ms": 65.22,
+        "p95_ms": 98.6,
+        "p99_ms": 106.05,
+        "fps_p50": 15.3
+      },
+      "coreml_fp16_cpu_knn": {
+        "p50_ms": 51.77,
+        "p95_ms": 76.69,
+        "p99_ms": 91.47,
+        "fps_p50": 19.3
+      },
+      "coreml_fp16_mps_knn": {
+        "p50_ms": 60.33,
+        "p95_ms": 101.67,
+        "p99_ms": 102.13,
+        "fps_p50": 16.6
+      },
+      "coreml_fp16_image_auroc": 1.0,
+      "speedup_coreml_cpu_knn_vs_cpu": 1.1
+    },
+    {
+      "config": "resnet18_r01",
+      "cpu": {
+        "p50_ms": 13.89,
+        "p95_ms": 17.63,
+        "p99_ms": 19.35,
+        "fps_p50": 72.0
+      },
+      "mps": {
+        "p50_ms": 14.75,
+        "p95_ms": 18.89,
+        "p99_ms": 20.25,
+        "fps_p50": 67.8
+      },
+      "coreml_fp16_cpu_knn": {
+        "p50_ms": 8.7,
+        "p95_ms": 14.82,
+        "p99_ms": 15.03,
+        "fps_p50": 114.9
+      },
+      "coreml_fp16_mps_knn": {
+        "p50_ms": 13.46,
+        "p95_ms": 16.33,
+        "p99_ms": 17.72,
+        "fps_p50": 74.3
+      },
+      "coreml_fp16_image_auroc": 1.0,
+      "speedup_coreml_cpu_knn_vs_cpu": 1.6
+    }
+  ],
+  "split_conformal": [
+    {
+      "backbone": "wide_resnet50_2",
+      "coreset_ratio": 0.1,
+      "n_fit": 159,
+      "n_cal": 50,
+      "bank_patches": 12466,
+      "test_image_auroc": 1.0,
+      "alphas": {
+        "0.05": {
+          "tau": 1.2146,
+          "nominal_coverage": 0.95,
+          "beta_ci95": [
+            0.8935,
+            0.9951
+          ],
+          "test_normal_false_alarm_rate": 0.05,
+          "test_defect_recall": 1.0,
+          "test_normal_count": 20,
+          "test_defect_count": 63
+        },
+        "0.10": {
+          "tau": 1.1787,
+          "nominal_coverage": 0.9,
+          "beta_ci95": [
+            0.8077,
+            0.9667
+          ],
+          "test_normal_false_alarm_rate": 0.1,
+          "test_defect_recall": 1.0,
+          "test_normal_count": 20,
+          "test_defect_count": 63
+        }
+      }
+    },
+    {
+      "backbone": "resnet18",
+      "coreset_ratio": 0.1,
+      "n_fit": 159,
+      "n_cal": 50,
+      "bank_patches": 12466,
+      "test_image_auroc": 1.0,
+      "alphas": {
+        "0.05": {
+          "tau": 1.3356,
+          "nominal_coverage": 0.95,
+          "beta_ci95": [
+            0.8935,
+            0.9951
+          ],
+          "test_normal_false_alarm_rate": 0.05,
+          "test_defect_recall": 1.0,
+          "test_normal_count": 20,
+          "test_defect_count": 63
+        },
+        "0.10": {
+          "tau": 1.2769,
+          "nominal_coverage": 0.9,
+          "beta_ci95": [
+            0.8077,
+            0.9667
+          ],
+          "test_normal_false_alarm_rate": 0.1,
+          "test_defect_recall": 1.0,
+          "test_normal_count": 20,
+          "test_defect_count": 63
+        }
+      }
+    }
+  ]
+}
