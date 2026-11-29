@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable
 
 import cv2
 import numpy as np
@@ -26,6 +26,7 @@ class PatchCoreConfig:
     gaussian_sigma: float = 4.0
     patch_pool_size: int = 3
     output_dim: int | None = None
+    score_top_m: int = 1
     seed: int = 42
 
 
@@ -185,29 +186,54 @@ class PatchCoreModel:
         min_dists = torch.empty((n * hp * wp,), dtype=torch.float32, device=self.device)
         topk_dists = torch.empty((n * hp * wp, k), dtype=torch.float32, device=self.device)
 
-        chunk_size = 4096
-        for start in range(0, queries.shape[0], chunk_size):
-            end = min(start + chunk_size, queries.shape[0])
-            dmat = _pairwise_l2_distances(queries[start:end], self._bank_tensor, self._bank_sq)
-            vals, _ = torch.topk(dmat, k=k, dim=1, largest=False, sorted=True)
-            min_dists[start:end] = vals[:, 0]
-            topk_dists[start:end] = vals
+        query_chunk = 784
+        bank_chunk = 8192
+        num_bank = int(self._bank_tensor.shape[0])
+
+        for q_start in range(0, queries.shape[0], query_chunk):
+            q_end = min(q_start + query_chunk, queries.shape[0])
+            q_slice = queries[q_start:q_end]
+            running_topk: torch.Tensor | None = None
+
+            for b_start in range(0, num_bank, bank_chunk):
+                b_end = min(b_start + bank_chunk, num_bank)
+                dmat = _pairwise_l2_distances(
+                    q_slice,
+                    self._bank_tensor[b_start:b_end],
+                    self._bank_sq[b_start:b_end],
+                )
+                chunk_k = min(k, b_end - b_start)
+                chunk_vals, _ = torch.topk(dmat, k=chunk_k, dim=1, largest=False, sorted=True)
+                if running_topk is None:
+                    running_topk = chunk_vals
+                else:
+                    merged = torch.cat([running_topk, chunk_vals], dim=1)
+                    running_topk, _ = torch.topk(merged, k=k, dim=1, largest=False, sorted=True)
+
+            assert running_topk is not None
+            min_dists[q_start:q_end] = running_topk[:, 0]
+            topk_dists[q_start:q_end] = running_topk
 
         min_grid = min_dists.reshape(n, hp * wp)
         topk_grid = topk_dists.reshape(n, hp * wp, k)
-        max_patch_idx = torch.argmax(min_grid, dim=1)
 
-        batch_indices = torch.arange(n, device=self.device)
-        max_patch_topk = topk_grid[batch_indices, max_patch_idx]
-        s_star = max_patch_topk[:, 0]
-
-        if k > 1:
-            shifted = max_patch_topk - max_patch_topk.max(dim=1, keepdim=True).values
-            exp_vals = torch.exp(shifted)
-            weight = 1.0 - exp_vals[:, 0] / exp_vals.sum(dim=1)
-            scores = (weight * s_star).detach().cpu().numpy().astype(np.float32)
+        if self.config.score_top_m > 1:
+            top_m = min(self.config.score_top_m, hp * wp)
+            top_patch_vals, _ = torch.topk(min_grid, k=top_m, dim=1, largest=True, sorted=False)
+            scores = top_patch_vals.mean(dim=1).detach().cpu().numpy().astype(np.float32)
         else:
-            scores = s_star.detach().cpu().numpy().astype(np.float32)
+            max_patch_idx = torch.argmax(min_grid, dim=1)
+            batch_indices = torch.arange(n, device=self.device)
+            max_patch_topk = topk_grid[batch_indices, max_patch_idx]
+            s_star = max_patch_topk[:, 0]
+
+            if k > 1:
+                shifted = max_patch_topk - max_patch_topk.max(dim=1, keepdim=True).values
+                exp_vals = torch.exp(shifted)
+                weight = 1.0 - exp_vals[:, 0] / exp_vals.sum(dim=1)
+                scores = (weight * s_star).detach().cpu().numpy().astype(np.float32)
+            else:
+                scores = s_star.detach().cpu().numpy().astype(np.float32)
 
         if not compute_maps:
             return scores, None
@@ -279,6 +305,7 @@ class PatchCoreModel:
             output_dim=np.array(
                 -1 if cfg["output_dim"] is None else cfg["output_dim"], dtype=np.int64
             ),
+            score_top_m=np.array(cfg["score_top_m"], dtype=np.int64),
             seed=np.array(cfg["seed"], dtype=np.int64),
         )
         return out
@@ -292,6 +319,7 @@ class PatchCoreModel:
     ) -> PatchCoreModel:
         data = np.load(path, allow_pickle=False)
         out_dim_raw = int(data["output_dim"].item())
+        score_top_m = int(data["score_top_m"].item()) if "score_top_m" in data else 1
         cfg = PatchCoreConfig(
             backbone_name=str(data["backbone_name"].item()),
             resize_size=int(data["resize_size"].item()),
@@ -302,6 +330,7 @@ class PatchCoreModel:
             gaussian_sigma=float(data["gaussian_sigma"].item()),
             patch_pool_size=int(data["patch_pool_size"].item()),
             output_dim=None if out_dim_raw < 0 else out_dim_raw,
+            score_top_m=score_top_m,
             seed=int(data["seed"].item()),
         )
         model = cls(config=cfg, pretrained=pretrained, device=device)

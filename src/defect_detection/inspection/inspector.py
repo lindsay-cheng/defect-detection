@@ -34,7 +34,6 @@ class Inspector:
         self.next_display_number: int = 1
         self.display_number_by_track_id: dict[int, int] = {}
 
-        # per-track class-label stabilization (deepstream-style id-keyed cache)
         self._labels = TrackLabelStabilizer()
 
     def start_session(self) -> None:

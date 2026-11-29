@@ -31,6 +31,13 @@ def test_patch_feature_extractor_shapes_and_dtypes() -> None:
     assert y_wrn.dtype == torch.float32
     assert torch.isfinite(y_wrn).all()
 
+    if torch.backends.mps.is_available():
+        ext_mps = PatchFeatureExtractor("wide_resnet50_2", pretrained=False).to("mps")
+        y_mps = ext_mps(x.to("mps"))
+        assert y_mps.shape == (2, 1024, 28, 28)
+        assert y_mps.device.type == "mps"
+        assert torch.isfinite(y_mps).all()
+
 
 def test_greedy_coreset_deterministic_and_unique() -> None:
     rng = np.random.default_rng(7)
@@ -62,6 +69,7 @@ def test_patchcore_fit_score_and_npz_roundtrip(tmp_path: Path) -> None:
         num_neighbors=5,
         projection_dim=64,
         gaussian_sigma=2.0,
+        score_top_m=10,
     )
     model = PatchCoreModel(config=cfg, pretrained=False, device="cpu")
     bank_size = model.fit_from_tensors(train_batch, batch_size=2)
@@ -77,9 +85,13 @@ def test_patchcore_fit_score_and_npz_roundtrip(tmp_path: Path) -> None:
     save_path = tmp_path / "bank.npz"
     model.save(save_path)
     reloaded = PatchCoreModel.load(save_path, pretrained=False, device="cpu")
+    reloaded.extractor.load_state_dict(model.extractor.state_dict())
     assert reloaded.memory_bank is not None and model.memory_bank is not None
     assert np.array_equal(reloaded.memory_bank, model.memory_bank)
     assert reloaded.patch_grid_shape == model.patch_grid_shape
+    assert reloaded.config.score_top_m == 10
+    reloaded_scores, _ = reloaded.predict_tensors(anom_tensor, compute_maps=False)
+    assert pytest.approx(float(reloaded_scores[0]), abs=1e-5) == float(anom_scores[0])
 
 
 def test_split_conformal_calibration_and_json_roundtrip(tmp_path: Path) -> None:

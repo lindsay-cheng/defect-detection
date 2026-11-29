@@ -102,7 +102,9 @@ class AnomalyConformalGuard:
             ConformalCalibrationResult(
                 alpha=self.alpha,
                 n_cal=self.n_cal,
-                quantile_level=min(1.0, math.ceil((self.n_cal + 1) * (1.0 - self.alpha)) / max(1, self.n_cal)),
+                quantile_level=min(
+                    1.0, math.ceil((self.n_cal + 1) * (1.0 - self.alpha)) / max(1, self.n_cal)
+                ),
                 tau=self.tau,
                 nominal_coverage=1.0 - self.alpha,
                 empirical_cal_coverage=1.0 - self.alpha,

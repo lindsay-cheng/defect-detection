@@ -62,6 +62,9 @@ class DetectorConfig:
     device: str | None = None  # ponytail: None = ultralytics auto. no speculative knob.
     imgsz: int = 640
     coverage_file: str | None = "benchmarks/results/conformal.json"
+    anomaly_bank: str | None = None
+    anomaly_conformal: str | None = None
+    anomaly_coreml_backbone: str | None = None
     # ponytail: path to the calibrated split-conformal threshold json; None disables
     # the guard. when the file is missing/invalid CoverageGuard.from_json logs and
     # returns None so the pipeline runs unguarded rather than failing the run.

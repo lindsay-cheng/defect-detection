@@ -53,9 +53,34 @@ class DetectionPipeline:
         # conformal.json is missing/invalid (graceful disable, see CoverageGuard).
         self.guard = CoverageGuard.from_json(config.coverage_file) if config.coverage_file else None
         self.total_abstentions = 0
+        self.anomaly_inspector = self._init_anomaly_inspector(config)
+        self.total_anomalies = 0
 
         if config.save_images:
             os.makedirs(config.images_dir, exist_ok=True)
+
+    @staticmethod
+    def _init_anomaly_inspector(config: DetectorConfig):
+        if not config.anomaly_bank or not config.anomaly_conformal:
+            return None
+        if not (os.path.exists(config.anomaly_bank) and os.path.exists(config.anomaly_conformal)):
+            log.warning(
+                "anomaly artifacts missing (%s, %s); running without stage-2 PatchCore",
+                config.anomaly_bank,
+                config.anomaly_conformal,
+            )
+            return None
+        from defect_detection.anomaly import CoreMLFeatureExtractor, TwoStageAnomalyInspector
+
+        ext = None
+        if config.anomaly_coreml_backbone and os.path.exists(config.anomaly_coreml_backbone):
+            ext = CoreMLFeatureExtractor(config.anomaly_coreml_backbone)
+        return TwoStageAnomalyInspector.from_artifacts(
+            config.anomaly_bank,
+            config.anomaly_conformal,
+            device=config.device,
+            external_extractor=ext,
+        )
 
     def detect_frame(self, frame: np.ndarray) -> tuple[np.ndarray, list[Detection]]:
         """run tracking and detection on a single frame
@@ -77,6 +102,10 @@ class DetectionPipeline:
 
         self._check_invariants(detections)
 
+        defect_track_ids = {
+            d.get("track_id") for d in result.defects if d.get("track_id") is not None
+        }
+
         for det in result.counted:
             self.database.insert_bottle(
                 bottle_id=make_db_key(self.inspector.session_id, det["display_id"]),
@@ -84,6 +113,38 @@ class DetectionPipeline:
                 session_id=self.inspector.session_id,
                 status=STATUS_PASS,
             )
+            if self.anomaly_inspector is not None:
+                decision = self.anomaly_inspector.score_detection(
+                    frame,
+                    det["bbox"],
+                    track_id=det.get("track_id"),
+                    render_heatmap=self.config.save_images,
+                )
+                if decision is not None:
+                    det["anomaly_score"] = decision.anomaly_score
+                    det["anomaly_verdict"] = decision.verdict
+                    if decision.verdict == "anomalous":
+                        self.total_anomalies += 1
+                        if det.get("track_id") not in defect_track_ids:
+                            image_path = None
+                            if self.config.save_images and decision.heatmap_bgr is not None:
+                                image_path = self._save_anomaly_heatmap(
+                                    decision.heatmap_bgr,
+                                    det.get("display_id") or det.get("track_id") or "anom",
+                                )
+                            self.database.insert_defect(
+                                bottle_id=make_db_key(
+                                    self.inspector.session_id,
+                                    det.get("display_id"),
+                                    det.get("track_id"),
+                                ),
+                                defect_type="anomaly",
+                                display_id=det.get("display_id"),
+                                session_id=self.inspector.session_id,
+                                confidence=decision.anomaly_score,
+                                image_path=image_path,
+                                bbox=det["bbox"],
+                            )
 
         for det in result.defects:
             track_id = det.get("track_id")
@@ -151,6 +212,21 @@ class DetectionPipeline:
             return None
         return filepath
 
+    def _save_anomaly_heatmap(
+        self, heatmap_bgr: np.ndarray, bottle_id: str | int
+    ) -> str | None:
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filepath = os.path.join(self.config.images_dir, f"{bottle_id}_{timestamp}_heatmap.jpg")
+        try:
+            ok = cv2.imwrite(filepath, heatmap_bgr)
+            if not ok:
+                log.warning("cv2.imwrite returned False for %s", filepath)
+                return None
+        except Exception as e:
+            log.warning("failed to save anomaly heatmap %s: %s", filepath, e)
+            return None
+        return filepath
+
     def get_fps(self) -> float:
         """get current average fps"""
         if not self.fps_buffer:
@@ -171,6 +247,8 @@ class DetectionPipeline:
         # surfacing a forever-zero key in unguarded runs.
         if self.guard is not None:
             stats["abstentions"] = self.total_abstentions
+        if self.anomaly_inspector is not None:
+            stats["anomalies"] = self.total_anomalies
         return stats
 
     def _check_invariants(self, detections: list[Detection]) -> None:
@@ -199,12 +277,17 @@ class DetectionPipeline:
         if self.engine:
             self.engine.reset()
         self.inspector.start_session()
+        if self.anomaly_inspector is not None:
+            self.anomaly_inspector.reset()
+        self.total_anomalies = 0
 
     def reset_tracking_state(self) -> None:
         """reset bytetrack internal state so track ids restart; also clears track-keyed state."""
         if self.engine:
             self.engine.reset()
         self.inspector.reset_tracks()
+        if self.anomaly_inspector is not None:
+            self.anomaly_inspector.reset()
 
     def cleanup(self) -> None:
         """cleanup resources owned by this pipeline"""

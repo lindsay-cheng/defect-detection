@@ -79,12 +79,24 @@ class PatchFeatureExtractor(nn.Module):
         p2 = self.patch_pool(f2)
         p3 = self.patch_pool(f3)
         p3_up = F.interpolate(p3, size=p2.shape[-2:], mode="bilinear", align_corners=False)
+        b, c2, hp, wp = p2.shape
+        c3 = p3_up.shape[1]
+        if self.output_dim == c2 + c3:
+            return torch.cat([p2, p3_up], dim=1)
+        if self.output_dim == 2 * c2 and c3 == 2 * c2:
+            p3_flat = p3_up.permute(0, 2, 3, 1).reshape(b * hp * wp, 1, c3)
+            p3_half = F.avg_pool1d(p3_flat, kernel_size=2, stride=2)
+            p3_proj = p3_half.reshape(b, hp, wp, c2).permute(0, 3, 1, 2)
+            return torch.cat([p2, p3_proj], dim=1).contiguous()
         cat = torch.cat([p2, p3_up], dim=1)
-        if cat.shape[1] == self.output_dim:
-            return cat
-        b, c, hp, wp = cat.shape
-        flat = cat.permute(0, 2, 3, 1).reshape(b * hp * wp, 1, c)
-        pooled = F.adaptive_avg_pool1d(flat, self.output_dim)
+        c_total = cat.shape[1]
+        if c_total % self.output_dim == 0:
+            stride = c_total // self.output_dim
+            flat = cat.permute(0, 2, 3, 1).reshape(b * hp * wp, 1, c_total)
+            pooled = F.avg_pool1d(flat, kernel_size=stride, stride=stride)
+            return pooled.reshape(b, hp, wp, self.output_dim).permute(0, 3, 1, 2).contiguous()
+        flat = cat.permute(0, 2, 3, 1).reshape(b * hp * wp, 1, c_total)
+        pooled = F.adaptive_avg_pool1d(flat.cpu(), self.output_dim).to(cat.device)
         return pooled.reshape(b, hp, wp, self.output_dim).permute(0, 3, 1, 2).contiguous()
 
 
