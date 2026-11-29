@@ -13,7 +13,7 @@ drive.mount("/content/drive")
 ```
 
 ```bash
-!git clone -b v3-cutover https://github.com/lindsay-cheng/defect-detection.git /content/defect-detection
+!git clone https://github.com/lindsay-cheng/defect-detection.git /content/defect-detection
 %cd /content/defect-detection
 !pip install -q -e ".[dev,export]" tensorrt-cu12 onnxruntime-gpu
 ```
