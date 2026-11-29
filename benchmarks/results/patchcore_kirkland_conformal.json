@@ -1,9 +1,0 @@
-{
-  "tau": 2.2186923027038574,
-  "alpha": 0.1,
-  "n_cal": 20,
-  "backbone": "resnet18",
-  "coreset_ratio": 0.1,
-  "score_top_m": 50,
-  "dataset": "kirkland_good_only"
-}

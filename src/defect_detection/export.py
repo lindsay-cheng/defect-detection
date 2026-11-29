@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+
+from defect_detection.models.dinomaly import DinomalyModel
+
+
+class DinomalyExportWrapper(nn.Module):
+    def __init__(self, model: DinomalyModel) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        return self.model.forward_anomaly_grid(image)
+
+
+def export_dinomaly_onnx(
+    model: DinomalyModel,
+    output_path: str | Path,
+    batch_size: int = 1,
+    opset_version: int = 17,
+) -> Path:
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    orig_device = model.device_obj
+    model.to("cpu").eval()
+    wrapper = DinomalyExportWrapper(model).eval()
+    img_size = model.config.image_size
+    dummy = torch.zeros((batch_size, 3, img_size, img_size), dtype=torch.float32)
+
+    with torch.no_grad():
+        torch.onnx.export(
+            wrapper,
+            (dummy,),
+            str(out),
+            export_params=True,
+            opset_version=opset_version,
+            do_constant_folding=True,
+            input_names=["image"],
+            output_names=["image_score", "anomaly_grid"],
+            dynamo=False,
+        )
+
+    model.to(orig_device)
+    return out
+
+
+def _should_force_fp32_trt_layer(layer) -> bool:
+    import tensorrt as trt
+
+    name = (layer.name or "").lower()
+    ltype = layer.type
+    if ltype == trt.LayerType.NORMALIZATION:
+        return True
+    if "layernorm" in name or "norm" in name:
+        return True
+    if "linearattention" in name or "decoder" in name:
+        if ltype in (
+            trt.LayerType.MATRIX_MULTIPLY,
+            trt.LayerType.REDUCE,
+            trt.LayerType.ELEMENTWISE,
+            trt.LayerType.UNARY,
+        ):
+            return True
+    if any(tok in name for tok in ("reduce", "div", "pow", "sqrt", "l2norm", "cosine")):
+        return True
+    return False
+
+
+def build_tensorrt_fp16_engine(
+    onnx_path: str | Path,
+    engine_path: str | Path,
+    workspace_gb: float = 4.0,
+) -> tuple[Path, dict[str, int]]:
+    import tensorrt as trt
+
+    logger = trt.Logger(trt.Logger.WARNING)
+    builder = trt.Builder(logger)
+    flags = 1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH)
+    network = builder.create_network(flags)
+    parser = trt.OnnxParser(network, logger)
+
+    onnx_bytes = Path(onnx_path).read_bytes()
+    if not parser.parse(onnx_bytes):
+        errors = [str(parser.get_error(i)) for i in range(parser.num_errors)]
+        raise RuntimeError("TensorRT ONNX parse failed: " + "; ".join(errors))
+
+    config = builder.create_builder_config()
+    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, int(workspace_gb * (1 << 30)))
+    config.set_flag(trt.BuilderFlag.FP16)
+    config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
+
+    forced_fp32 = 0
+    total_layers = network.num_layers
+    for i in range(total_layers):
+        layer = network.get_layer(i)
+        if _should_force_fp32_trt_layer(layer):
+            layer.precision = trt.DataType.FLOAT
+            for out_idx in range(layer.num_outputs):
+                out_tensor = layer.get_output(out_idx)
+                if out_tensor is not None and out_tensor.dtype in (
+                    trt.DataType.FLOAT,
+                    trt.DataType.HALF,
+                ):
+                    layer.set_output_type(out_idx, trt.DataType.FLOAT)
+            forced_fp32 += 1
+
+    serialized = builder.build_serialized_network(network, config)
+    if serialized is None:
+        raise RuntimeError("TensorRT engine build returned None")
+
+    out = Path(engine_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(bytes(serialized))
+    return out, {"total_layers": total_layers, "forced_fp32_layers": forced_fp32}
+
+
+class OnnxAnomalyRunner:
+    def __init__(self, onnx_path: str | Path, providers: list[str] | None = None) -> None:
+        import onnxruntime as ort
+
+        avail = ort.get_available_providers()
+        if providers is None:
+            providers = [p for p in ["CUDAExecutionProvider", "CPUExecutionProvider"] if p in avail]
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        self.session = ort.InferenceSession(str(onnx_path), opts, providers=providers)
+        self.input_name = self.session.get_inputs()[0].name
+
+    def __call__(self, batch_nchw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        x = np.ascontiguousarray(batch_nchw, dtype=np.float32)
+        scores, grids = self.session.run(None, {self.input_name: x})
+        return np.asarray(scores, dtype=np.float32), np.asarray(grids, dtype=np.float32)
+
+
+class TensorRTAnomalyRunner:
+    def __init__(self, engine_path: str | Path) -> None:
+        import tensorrt as trt
+
+        self.logger = trt.Logger(trt.Logger.WARNING)
+        self.runtime = trt.Runtime(self.logger)
+        self.engine = self.runtime.deserialize_cuda_engine(Path(engine_path).read_bytes())
+        if self.engine is None:
+            raise RuntimeError(f"Failed to deserialize TensorRT engine: {engine_path}")
+        self.context = self.engine.create_execution_context()
+        self.input_name = self.engine.get_tensor_name(0)
+        self.score_name = self.engine.get_tensor_name(1)
+        self.grid_name = self.engine.get_tensor_name(2)
+
+    def run_cuda_tensor(self, x_cuda: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        score_shape = tuple(self.engine.get_tensor_shape(self.score_name))
+        grid_shape = tuple(self.engine.get_tensor_shape(self.grid_name))
+        scores = torch.empty(score_shape, dtype=torch.float32, device="cuda")
+        grids = torch.empty(grid_shape, dtype=torch.float32, device="cuda")
+        self.context.set_tensor_address(self.input_name, int(x_cuda.data_ptr()))
+        self.context.set_tensor_address(self.score_name, int(scores.data_ptr()))
+        self.context.set_tensor_address(self.grid_name, int(grids.data_ptr()))
+        stream = torch.cuda.current_stream()
+        ok = self.context.execute_async_v3(stream_handle=stream.cuda_stream)
+        if not ok:
+            raise RuntimeError("TensorRT execute_async_v3 failed")
+        stream.synchronize()
+        return scores, grids
+
+    def __call__(self, batch_nchw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        x = torch.from_numpy(np.ascontiguousarray(batch_nchw, dtype=np.float32)).cuda()
+        scores, grids = self.run_cuda_tensor(x)
+        return scores.cpu().numpy(), grids.cpu().numpy()
+
+
+@torch.no_grad()
+def verify_export_parity(
+    model: DinomalyModel,
+    runner,
+    sample_nchw: np.ndarray,
+    max_abs_tol: float = 1e-2,
+) -> dict[str, float | bool]:
+    model.eval()
+    x_torch = torch.from_numpy(np.ascontiguousarray(sample_nchw, dtype=np.float32)).to(
+        model.device_obj
+    )
+    pt_scores, pt_grids = model.forward_anomaly_grid(x_torch)
+    pt_s = pt_scores.detach().cpu().numpy().astype(np.float32)
+    pt_g = pt_grids.detach().cpu().numpy().astype(np.float32)
+
+    exp_s, exp_g = runner(sample_nchw)
+    score_max_diff = float(np.max(np.abs(pt_s - exp_s)))
+    grid_max_diff = float(np.max(np.abs(pt_g - exp_g)))
+    grid_mse = float(np.mean((pt_g - exp_g) ** 2))
+    finite = bool(np.isfinite(exp_s).all() and np.isfinite(exp_g).all())
+    passed = finite and grid_max_diff <= max_abs_tol
+    return {
+        "passed": passed,
+        "finite": finite,
+        "score_max_abs_diff": round(score_max_diff, 6),
+        "grid_max_abs_diff": round(grid_max_diff, 6),
+        "grid_mse": round(grid_mse, 8),
+        "tolerance": max_abs_tol,
+    }
+
+
+def benchmark_runner_latency(
+    fn,
+    sample_nchw: np.ndarray,
+    sync_fn=None,
+    warmup: int = 10,
+    iters: int = 50,
+) -> dict[str, float]:
+    for _ in range(warmup):
+        fn(sample_nchw)
+        if sync_fn is not None:
+            sync_fn()
+    times_ms: list[float] = []
+    for _ in range(iters):
+        t0 = time.perf_counter()
+        fn(sample_nchw)
+        if sync_fn is not None:
+            sync_fn()
+        times_ms.append((time.perf_counter() - t0) * 1000.0)
+    arr = np.asarray(times_ms, dtype=np.float64)
+    p50 = float(np.percentile(arr, 50))
+    batch_size = int(sample_nchw.shape[0])
+    return {
+        "batch_size": float(batch_size),
+        "p50_ms": round(p50, 2),
+        "p95_ms": round(float(np.percentile(arr, 95)), 2),
+        "p99_ms": round(float(np.percentile(arr, 99)), 2),
+        "throughput_ips": round((1000.0 * batch_size) / max(p50, 1e-6), 1),
+    }
