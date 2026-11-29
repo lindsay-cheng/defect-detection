@@ -5,10 +5,12 @@ context.txt
 dataset/data/
 dataset/raw/
 dataset/split/
+dataset/mvtec/
 data/raw/
 
 # Benchmarks — exported artifacts (results/ stays tracked)
 benchmarks/models/
+benchmarks/patchcore_models/
 
 # Model weights
 *.pt
