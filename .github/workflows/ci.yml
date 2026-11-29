@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,export]"
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest

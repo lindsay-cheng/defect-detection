@@ -1,41 +1,30 @@
-# Dataset (don't commit large image datasets)
-context.txt
-
-# Dataset (don't commit large image datasets)
-dataset/data/
-dataset/raw/
-dataset/split/
 dataset/mvtec/
-data/raw/
-
-# Benchmarks — exported artifacts (results/ stays tracked)
+dataset/visa/
+dataset/raw/
+dataset/data/
+dataset/split/
+data/
+artifacts/
+detections/
+model/
+runs/
+class_diagram.md
 benchmarks/models/
 benchmarks/patchcore_models/
-
-# Model weights
 *.pt
-!yolov8n.pt 
-!model/weights/*.pt
-models/*.pt
-runs/
-*train_batch*.jpg
-*val_batch*.jpg
-
-# Database
+*.pth
+*.npz
+*.onnx
+*.engine
+*.mlpackage/
 *.db
 *.sqlite
 *.db-wal
 *.db-shm
-
-# Processed outputs
-detections/
-output_processed.mp4
-*.csv
-defect_report.csv
 *.mov
 *.MOV
-
-# Python
+*.mp4
+*.csv
 __pycache__/
 *.py[cod]
 *$py.class
@@ -56,50 +45,27 @@ wheels/
 *.egg-info/
 .installed.cfg
 *.egg
-
-# Virtual environments
 venv/
 env/
 ENV/
 .venv
-
-# Jupyter Notebook
 .ipynb_checkpoints
 *.ipynb
-
-# IDE
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
-
-# OS
 .DS_Store
 Thumbs.db
-
-# Logs
 *.log
-
-# Environment variables
 .env
 .env.local
-
-# Temporary files
 tmp/
 temp/
 *.tmp
-
-# Documentation
 docs/
-class_diagram.md
-
-# Skills
 .cursor/
-
-# Vault
 defect-detection-vault/
-
-# Sessions
+context.txt
 session*
-

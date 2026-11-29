@@ -1,77 +1,49 @@
-# Bottle Defect Detection
+# Industrial Visual Anomaly Detection
 
-Two-stage visual inspection pipeline for bottles on a conveyor line, running on Apple Silicon.
+PyTorch visual anomaly detection library (`PatchCore` and `Dinomaly`) with split-conformal risk control and ONNX / TensorRT FP16 deployment, targeting MVTec AD (15 classes) and VisA (12 multi-instance classes).
 
 ## Architecture
 
-1. **Stage 1 (every frame):** CoreML FP16 `YOLO11s` + ByteTrack localizes and tracks bottles at ~42 FPS, with zone-gated per-track label stabilization (`TrackLabelStabilizer`) and a split-conformal abstention guard for known classes (`good`, `low_water`, `no_cap`, `no_label`).
-2. **Stage 2 (once per crossing):** Clean-room **PatchCore** (Roth et al., CVPR 2022) fit on normal bottles only, with greedy coreset subsampling, CoreML FP16 Apple Neural Engine feature extraction, pixel-level anomaly heatmaps, and split-conformal calibration (Angelopoulos & Bates) to bound false-alarm rate at a target `alpha`.
+- **Shared representation:** Frozen `timm` `vit_small_patch14_reg4_dinov2.lvd142m` (`28x28` patch grid at `392x392`, intermediate blocks `[2..5]` and `[6..9]`, stripping CLS + 4 register tokens), plus `wide_resnet50_2` and `resnet18` CNN baselines.
+- **PatchCore (Roth et al., CVPR 2022):** Zero-training memory bank with Johnson-Lindenstrauss projection, greedy minimax coreset subsampling, class-balanced 2-stage stratified coreset (per-class coreset merged into one unified bank), and 2D-chunked exact L2 k-NN.
+- **Dinomaly (Guo et al., CVPR 2025):** Trained noisy bottleneck MLP (`drop=0.2`), 8 `LinearAttention2` decoder blocks (FP32-upcast `LayerNorm` and attention reductions to prevent `fp16`/`bf16` overflow), hard-mining cosine loss (`p_final=0.9`), vendored `StableAdamW`, and frozen-encoder feature caching.
+- **Dual-protocol split-conformal calibration:**
+  - *Protocol A (paper parity):* Full `D_train` for Image-AUROC, Pixel-AUROC, AUPRO@0.30, and F1-max.
+  - *Protocol B (leak-free calibration):* Disjoint split of `D_train = D_fit + D_cal` (keeping `D_test` untouched): `50/50` on MVTec AD (`n_cal in [30, 195]`, valid for `alpha in {0.10, 0.05}`) and `n_cal = 200` on VisA (valid down to `alpha = 0.01`), supporting both **Mondrian (per-class)** and **Pooled** guards.
+- **Deployment:** Static-shape ONNX Opset 17 export (`dynamo=False`) and NVIDIA TensorRT FP16 engine builder (`tensorrt-cu12`) using `OBEY_PRECISION_CONSTRAINTS` to lock `LayerNorm`, `LinearAttention2` MatMul/Reduce/Div, and final cosine norm layers in FP32, gated on `max_abs_error <= 1e-2` vs PyTorch FP32.
 
-## Benchmarks
+## Measured local baseline (MVTec AD `bottle`, Apple M4 MPS)
 
-Measured on an Apple M4 MacBook Air (16 GB). Full tables and reproduction commands live in `benchmarks/RESULTS_PATCHCORE.md` and `benchmarks/RESULTS.md`.
+Raw JSON: `benchmarks/results/v3_mvtec_bottle_local.json` and `benchmarks/results/patchcore_mvtec_bottle.json`.
 
-### MVTec AD `bottle` (209 normal train / 83 test)
+| Model | Backbone | Protocol A Image AUROC | Pixel AUROC | AUPRO@0.30 | F1-max | Protocol B (`50/50`, `n_cal=104`, `alpha=0.05`) FAR / Recall |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `PatchCore` (1% bank, 1,639 patches) | `wide_resnet50_2` | 1.0000 | 0.9856 | - | 1.0000 | - |
+| `PatchCore` (1% bank, 1,639 patches) | `dinov2_vits14_reg` | 1.0000 | 0.9864 | 0.9601 | 1.0000 | 0.00 (0/20) / 1.00 (63/63) |
+| `Dinomaly` (200 iters) | `dinov2_vits14_reg` | 1.0000 | **0.9879** | **0.9669** | 1.0000 | 0.10 (2/20) / 1.00 (63/63) |
 
-| Config | Bank patches | Bank MB | Image AUROC | Pixel AUROC | PyTorch CPU p50 | CoreML FP16 + CPU k-NN p50 | Speedup vs CPU |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wide_resnet50_2` (10% coreset) | 16,386 | 64.01 | 1.0000 | 0.9863 | 125.98 ms | 73.12 ms | 1.72x |
-| `wide_resnet50_2` (1% coreset) | 1,639 | 6.40 | 1.0000 | 0.9856 | 80.99 ms | **14.47 ms** (69.1 FPS) | **5.60x** |
-| `resnet18` (10% coreset) | 16,386 | 24.00 | 1.0000 | 0.9780 | 57.13 ms | 51.77 ms | 1.10x |
-| `resnet18` (1% coreset) | 1,639 | 2.40 | 1.0000 | 0.9775 | 13.89 ms | **8.70 ms** (114.9 FPS) | **1.60x** |
-
-Split-conformal calibration (`n_fit = 159`, `n_cal = 50`):
-- `alpha = 0.05`: 100% defect recall (63/63) at 5% normal FAR (1/20) on both backbones.
-- `alpha = 0.10`: 100% defect recall (63/63) at 10% normal FAR (2/20) on both backbones.
-
-### Zero-shot Kirkland bottles (normal-only bank -> unseen defects)
-
-Fit on 60 `good` crops, calibrated on 20 held-out `good` crops (`alpha = 0.10`), evaluated zero-shot on 20 unseen `good` + 183 unseen defect crops (`no_cap`, `no_label`, `low_water`):
-
-| Backbone | `score_top_m` | Overall Unseen AUROC | `no_cap` | `no_label` | `low_water` | Good FAR (n=20) | Defect Recall (n=183) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `wide_resnet50_2` | 1 | 0.8117 | 0.8770 | 0.7225 | 0.8339 | 0.05 | 0.3060 |
-| `wide_resnet50_2` | 50 | **0.8929** | 0.9057 | 0.8542 | 0.9177 | 0.05 | 0.3279 |
-| `resnet18` | 1 | 0.8314 | 0.8689 | 0.7975 | 0.8274 | 0.05 | 0.4098 |
-| `resnet18` | 50 | 0.8541 | 0.8582 | 0.8458 | 0.8581 | 0.10 | 0.5410 |
-
-Averaging the top 50 anomalous patches instead of the single worst patch adds +8.12 pts AUROC on `wide_resnet50_2` by filtering out background-corner noise.
-
-### End-to-end video replay (`assets/video5.mov`, 924 frames)
-
-- **42.1 FPS** end-to-end (21.97 s total)
-- Stage 1 (`YOLO11s` CoreML FP16 + ByteTrack): **18.15 ms** p50, **21.77 ms** p95 (3.8x faster end-to-end than the 10.6 FPS PyTorch CPU baseline; ONNX CPU regressed to 94.08 ms)
-- Stage 2 (`resnet18` CoreML FP16 ANE + CPU k-NN + heatmap): triggered once per crossing (5 calls, **22.94 ms** mean, ~0.5% of total runtime)
-- Zone-gated `TrackLabelStabilizer` drops near-crossing class switches from **6 to 0**
+- **Dinomaly ONNX Opset 17 parity (`b=1`, 128.53 MB):** `score_max_abs_diff = 0.0`, `grid_max_abs_diff = 2e-6`, `grid_mse = 0.0` vs PyTorch FP32.
+- **Dinomaly Apple M4 MPS latency (`b=1`, synchronized):** `111.17 ms` p50, `148.48 ms` p95 (`9.0 FPS`).
+- Run the full 27-class MVTec AD + VisA 2x2 matrix and NVIDIA L4/A100 TensorRT FP16 benchmarks via `training/run_colab_v3.py` (see `training/README.md`).
 
 ## Layout
 
-```
+```text
 src/defect_detection/
-  config.py                  DetectorConfig dataclass + yaml loader
-  constants.py               shared constants and id helpers
-  video.py                   FrameReader loop/restart helper
-  anomaly/
-    backbone.py              PatchFeatureExtractor (WRN50-2 / ResNet18) + CoreML FP16 export
-    patchcore.py             PatchCore (greedy coreset, chunked k-NN, heatmaps)
-    conformal.py             split-conformal calibration + AnomalyConformalGuard
-    two_stage.py             TwoStageAnomalyInspector (crop, score, track cache, heatmap overlay)
-  inference/engine.py        InferenceEngine (YOLO + ByteTrack)
-  inspection/inspector.py    centerline counting, display ids, session state
-  inspection/track_labels.py zone-gated per-track class stabilization
-  inspection/coverage.py     split-conformal abstention guard
-  inspection/pipeline.py     DetectionPipeline (Stage 1 + optional Stage 2 + sqlite logging)
-  inspection/annotator.py    frame overlay drawing
-  storage/database.py        thread-safe sqlite worker
-  cli/detect.py              `defect-detect` entry point
-  cli/db_utils.py            `defect-db` entry point
-  gui/app.py                 `defect-gui` tkinter app
-benchmarks/
-  patchcore_mvtec.py         MVTec AD bottle Pareto sweep, CoreML latency, conformal calibration
-  patchcore_kirkland.py      Kirkland zero-shot unseen defect benchmark
-  patchcore_video.py         two-stage replay on assets/video5.mov
-  RESULTS_PATCHCORE.md       PatchCore results and Apple Silicon notes
-  RESULTS.md                 Stage-1 CoreML/ONNX and stabilization sweep
+  config.py          EngineConfig dataclass + YAML loader
+  logging.py         logging setup
+  datasets.py        MVTec AD (448->392) and VisA (split_csv/1cls.csv, 392x392, mask > 0) loaders
+  backbones.py       DINOv2-ViT-S/14-reg, WideResNet50-2, ResNet18 feature extractors
+  conformal.py       pooled and Mondrian split-conformal calibration + guards
+  export.py          ONNX Opset 17 export, TensorRT FP16 builder, parity + latency harness
+  metrics.py         Image-AUROC, Pixel-AUROC, AUPRO@0.30, F1-max
+  cli.py             defect-train, defect-calibrate, defect-export, defect-bench, defect-inspect
+  models/
+    patchcore.py     PatchCore (coreset, stratified unified coreset, chunked k-NN, .npz I/O)
+    dinomaly.py      Dinomaly (noisy bottleneck, FP32-safe LinearAttention2, StableAdamW, .pt I/O)
+training/
+  run_colab_v3.py    resumable 27-class MVTec AD + VisA + TensorRT FP16 sweep
+  README.md          Colab A100/L4 launch commands
 ```
 
 ## Setup and usage
@@ -85,32 +57,16 @@ pip install -e ".[dev,export]"
 pytest -q
 ```
 
-Export Stage-1 CoreML model:
+CLI examples (MVTec AD, VisA, or any custom `--normal-dir` folder):
 
 ```bash
-python benchmarks/export_models.py
+defect-train --model dinomaly --dataset mvtec --data-root dataset/mvtec --categories bottle --iters 500 --out artifacts/bottle.pt
+defect-calibrate --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --cal-fraction 0.5 --alpha 0.05 --out artifacts/bottle_conformal.json
+defect-export --checkpoint artifacts/bottle.pt --onnx-out artifacts/bottle_b1.onnx --engine-out artifacts/bottle_b1_fp16.engine
+defect-bench --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --conformal artifacts/bottle_conformal.json
+defect-inspect --model-type dinomaly --checkpoint artifacts/bottle.pt --input-dir path/to/images --conformal artifacts/bottle_conformal.json --heatmap-dir artifacts/heatmaps
 ```
 
-Run PatchCore benchmarks (expects MVTec AD `bottle` in `dataset/mvtec/bottle` for the first script):
+## Prior versions
 
-```bash
-python benchmarks/patchcore_mvtec.py
-python benchmarks/patchcore_kirkland.py
-python benchmarks/patchcore_video.py
-```
-
-Run CLI or GUI:
-
-```bash
-defect-detect --source 0
-defect-gui
-defect-db export
-```
-
-Enable Stage-2 PatchCore in `DetectionPipeline` by setting `anomaly_bank`, `anomaly_conformal`, and optionally `anomaly_coreml_backbone` on `DetectorConfig` (or via YAML with `DetectorConfig.from_yaml`).
-
-## Notes
-
-- Fixed-camera vs handheld variance: PatchCore + split-conformal hits 100% defect recall at 5% FAR on MVTec AD `bottle`, vs 31% to 54% recall on handheld Kirkland photos where multi-background/angle variance is high and `n_cal = 20`.
-- Domain shift: scoring `video5.mov` with a bank built from still `dataset/raw/good` photos flags `no_label` but misses `low_water` and `no_cap`; in deployment, fit and calibrate the bank on normal frames from the target camera.
-- Latencies are measured after warmup on a fanless M4 Air; sustained load can throttle. Tkinter GUI polls at 30 ms (~33 FPS display cap).
+- `v2-bottle-conveyor`: earlier real-time YOLO11s + ByteTrack + CoreML bottle conveyor app.
