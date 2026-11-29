@@ -1,0 +1,78 @@
+{
+  "host": "Apple M4 MacBook Air 16GB (MPS)",
+  "dataset": "MVTec AD bottle (209 train / 83 test)",
+  "backbone": "dinov2_vits14_reg (vit_small_patch14_reg4_dinov2.lvd142m, 448->392, blocks 2..9)",
+  "patchcore_protocol_a": {
+    "bank_patches": 1639,
+    "elapsed_sec": 49.15,
+    "image_auroc": 1.0,
+    "f1_max": 1.0,
+    "f1_threshold": 4.7405,
+    "pixel_auroc": 0.9864,
+    "aupro_030": 0.9601
+  },
+  "patchcore_protocol_b_50_50": {
+    "0.05": {
+      "tau": 4.7449,
+      "n_cal": 104,
+      "normal_far": 0.0,
+      "defect_recall": 1.0,
+      "n_normal": 20,
+      "n_defect": 63
+    },
+    "0.10": {
+      "tau": 4.6606,
+      "n_cal": 104,
+      "normal_far": 0.0,
+      "defect_recall": 1.0,
+      "n_normal": 20,
+      "n_defect": 63
+    }
+  },
+  "dinomaly_protocol_a": {
+    "iters": 200,
+    "elapsed_sec": 689.08,
+    "steps": 200.0,
+    "final_loss": 0.016819074749946594,
+    "mean_last_50_loss": 0.017335401177406312,
+    "image_auroc": 1.0,
+    "f1_max": 1.0,
+    "f1_threshold": 0.2436,
+    "pixel_auroc": 0.9879,
+    "aupro_030": 0.9669
+  },
+  "dinomaly_protocol_b_50_50": {
+    "0.05": {
+      "tau": 0.2167,
+      "n_cal": 104,
+      "normal_far": 0.1,
+      "defect_recall": 1.0,
+      "n_normal": 20,
+      "n_defect": 63
+    },
+    "0.10": {
+      "tau": 0.2078,
+      "n_cal": 104,
+      "normal_far": 0.15,
+      "defect_recall": 1.0,
+      "n_normal": 20,
+      "n_defect": 63
+    }
+  },
+  "dinomaly_mps_latency_b1": {
+    "batch_size": 1.0,
+    "p50_ms": 111.17,
+    "p95_ms": 148.48,
+    "p99_ms": 170.32,
+    "throughput_ips": 9.0
+  },
+  "dinomaly_onnx_opset17": {
+    "size_mb": 128.53,
+    "passed": true,
+    "finite": true,
+    "score_max_abs_diff": 0.0,
+    "grid_max_abs_diff": 2e-06,
+    "grid_mse": 0.0,
+    "tolerance": 0.01
+  }
+}
