@@ -1,6 +1,6 @@
 # Cloud GPU Training & TensorRT Benchmark (Colab A100 / L4)
 
-All training, calibration, and TensorRT export code lives in `src/defect_detection/` and `training/run_colab_v3.py`. Checkpoints and per-stage JSON outputs write atomically to Google Drive so interrupted sessions resume from the last completed stage.
+All training, calibration, and TensorRT export code lives in `src/defect_detection/` and `training/run_benchmarks.py`. Checkpoints and per-stage JSON outputs write atomically to Google Drive so interrupted sessions resume from the last completed stage.
 
 ## Run on Google Colab (A100 40GB or L4 24GB)
 
@@ -19,9 +19,9 @@ drive.mount("/content/drive")
 ```
 
 ```bash
-!python training/run_colab_v3.py \
+!python training/run_benchmarks.py \
   --data-root /content/data \
-  --out-dir /content/drive/MyDrive/defect-detection-v3 \
+  --out-dir /content/drive/MyDrive/defect-detection \
   --stage all
 ```
 
@@ -31,4 +31,4 @@ Run individual stages with `--stage smoke|mvtec|visa|tensorrt`:
 - `smoke`: 2-class (`bottle`, `screw`) Dinomaly pre-flight check (~5 min)
 - `mvtec`: 15-class MVTec AD 2x2 (`PatchCore` vs `Dinomaly`, unified vs per-class) + Protocol B 50/50 Mondrian vs Pooled conformal
 - `visa`: 12-class VisA (`split_csv/1cls.csv`) unified Dinomaly + `pcb1`/`macaroni2` ablations + PatchCore + Protocol B `n_cal=200` conformal (`alpha in {0.01, 0.05, 0.10}`)
-- `tensorrt`: ONNX Opset 17 export + TensorRT FP16 (`OBEY_PRECISION_CONSTRAINTS`, FP32-protected LayerNorm & LinearAttention2) parity and latency benchmark vs PyTorch Eager and `torch.compile`
+- `tensorrt`: ONNX Opset 17 export + strongly-typed TensorRT 11 (`BF16`/`FP16` with FP32-protected LayerNorm & LinearAttention2) parity and latency benchmark vs PyTorch Eager and `torch.compile`

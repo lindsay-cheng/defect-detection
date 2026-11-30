@@ -1,6 +1,6 @@
 # Industrial Visual Anomaly Detection
 
-PyTorch visual anomaly detection library (`PatchCore` and `Dinomaly`) with split-conformal risk control and ONNX / NVIDIA TensorRT deployment, benchmarked across 27 industrial products (MVTec AD + VisA).
+PyTorch implementation and benchmark suite for visual anomaly detection (`PatchCore` and `Dinomaly`), with split-conformal calibration and ONNX / NVIDIA TensorRT deployment across 27 industrial products (MVTec AD + VisA).
 
 ## Architecture
 
@@ -62,7 +62,7 @@ On VisA (i.i.d. `1cls.csv` split, `n_cal=200`/class), empirical normal FAR track
 | **TensorRT 11 (`bf16`, 531/1977 FP32 layers)** | **1.99 ms** | **503.7** | **6.96 ms** | **1,150.1** | **73.05 MB** | **PASS (`grid_max_diff=0.0020`, `mse=2.5e-7`)** |
 
 - **Negative result caught by the parity gate:** Strongly-typed TensorRT 11 `FP16` overflows to `NaN` because DINOv2 register-token activations spike past FP16's `65,504` ceiling. Switching the strongly-typed ONNX export to `BF16` (preserving FP32's 8-bit exponent range) passes parity cleanly at **1.99 ms p50 (503.7 img/s, 7.18x over Eager FP32 and 3.06x over `torch.compile` BF16)** at `b=1` and **1,150.1 img/s (6.44x over Eager)** at `b=8`.
-- Local Apple M4 Air MPS reference (`benchmarks/results/v3_mvtec_bottle_local.json`): `111.17 ms` p50 (`9.0 img/s`) at `b=1`.
+- Local Apple M4 Air MPS reference (`benchmarks/results/mvtec_bottle_mps.json`): `111.17 ms` p50 (`9.0 img/s`) at `b=1`.
 
 ## Layout
 
@@ -80,9 +80,9 @@ src/defect_detection/
     patchcore.py     PatchCore (coreset, stratified unified coreset, chunked k-NN, .npz I/O)
     dinomaly.py      Dinomaly (noisy bottleneck, FP32-safe LinearAttention2, StableAdamW, .pt I/O)
 training/
-  run_colab_v3.py    resumable 27-class MVTec AD + VisA + TensorRT benchmark runner
-  colab_v3.ipynb     Colab A100/L4 launcher
-  README.md          Colab launch instructions
+  run_benchmarks.py       resumable 27-class MVTec AD + VisA + TensorRT benchmark runner
+  colab_benchmarks.ipynb  Colab A100/L4 launcher
+  README.md               Colab launch instructions
 ```
 
 ## Setup and usage
@@ -105,7 +105,3 @@ defect-export --checkpoint artifacts/bottle.pt --onnx-out artifacts/bottle_b1.on
 defect-bench --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --conformal artifacts/bottle_conformal.json
 defect-inspect --model-type dinomaly --checkpoint artifacts/bottle.pt --input-dir path/to/images --conformal artifacts/bottle_conformal.json --heatmap-dir artifacts/heatmaps
 ```
-
-## Prior versions
-
-- `v2-bottle-conveyor`: earlier real-time YOLO11s + ByteTrack + CoreML bottle conveyor app.

@@ -51,7 +51,7 @@ ENV/
 .venv
 .ipynb_checkpoints
 *.ipynb
-!training/colab_v3.ipynb
+!training/colab_benchmarks.ipynb
 .vscode/
 .idea/
 *.swp
