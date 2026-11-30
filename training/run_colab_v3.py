@@ -621,8 +621,12 @@ def run_tensorrt_benchmark(out_dir: Path) -> dict:
         row["onnx_parity"] = verify_export_parity(model, ort_runner, sample, max_abs_tol=1e-2)
 
         if torch.cuda.is_available():
+            onnx_fp16_path = out_dir / "exports" / f"dinomaly_vits14_b{bs}_mixed_fp16.onnx"
+            export_dinomaly_onnx(
+                model, onnx_fp16_path, batch_size=bs, opset_version=17, mixed_fp16=True
+            )
             eng_path = out_dir / "exports" / f"dinomaly_vits14_b{bs}_fp16.engine"
-            _, trt_layers = build_tensorrt_fp16_engine(onnx_path, eng_path)
+            _, trt_layers = build_tensorrt_fp16_engine(onnx_fp16_path, eng_path)
             trt_runner = TensorRTAnomalyRunner(eng_path)
             row["trt_fp16_mb"] = round(eng_path.stat().st_size / (1024 * 1024), 2)
             row["trt_fp16_layers"] = trt_layers

@@ -11,11 +11,15 @@ from defect_detection.models.dinomaly import DinomalyModel
 
 
 class DinomalyExportWrapper(nn.Module):
-    def __init__(self, model: DinomalyModel) -> None:
+    def __init__(self, model: DinomalyModel, use_cuda_fp16: bool = False) -> None:
         super().__init__()
         self.model = model
+        self.use_cuda_fp16 = use_cuda_fp16
 
     def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.use_cuda_fp16:
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                return self.model.forward_anomaly_grid(image)
         return self.model.forward_anomaly_grid(image)
 
 
@@ -24,14 +28,19 @@ def export_dinomaly_onnx(
     output_path: str | Path,
     batch_size: int = 1,
     opset_version: int = 17,
+    mixed_fp16: bool = False,
 ) -> Path:
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     orig_device = model.device_obj
-    model.to("cpu").eval()
-    wrapper = DinomalyExportWrapper(model).eval()
+    use_cuda_fp16 = mixed_fp16 and torch.cuda.is_available()
+    export_device = torch.device("cuda") if use_cuda_fp16 else torch.device("cpu")
+    model.to(export_device).eval()
+    wrapper = DinomalyExportWrapper(model, use_cuda_fp16=use_cuda_fp16).eval()
     img_size = model.config.image_size
-    dummy = torch.zeros((batch_size, 3, img_size, img_size), dtype=torch.float32)
+    dummy = torch.zeros(
+        (batch_size, 3, img_size, img_size), dtype=torch.float32, device=export_device
+    )
 
     with torch.no_grad():
         torch.onnx.export(
@@ -96,23 +105,31 @@ def build_tensorrt_fp16_engine(
 
     config = builder.create_builder_config()
     config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, int(workspace_gb * (1 << 30)))
-    config.set_flag(trt.BuilderFlag.FP16)
-    config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
 
-    forced_fp32 = 0
     total_layers = network.num_layers
-    for i in range(total_layers):
-        layer = network.get_layer(i)
-        if _should_force_fp32_trt_layer(layer):
-            layer.precision = trt.DataType.FLOAT
-            for out_idx in range(layer.num_outputs):
-                out_tensor = layer.get_output(out_idx)
-                if out_tensor is not None and out_tensor.dtype in (
-                    trt.DataType.FLOAT,
-                    trt.DataType.HALF,
-                ):
-                    layer.set_output_type(out_idx, trt.DataType.FLOAT)
-            forced_fp32 += 1
+    forced_fp32 = 0
+    if hasattr(trt.BuilderFlag, "FP16"):
+        config.set_flag(trt.BuilderFlag.FP16)
+        if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
+            config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
+        for i in range(total_layers):
+            layer = network.get_layer(i)
+            if _should_force_fp32_trt_layer(layer):
+                layer.precision = trt.DataType.FLOAT
+                for out_idx in range(layer.num_outputs):
+                    out_tensor = layer.get_output(out_idx)
+                    if out_tensor is not None and out_tensor.dtype in (
+                        trt.DataType.FLOAT,
+                        trt.DataType.HALF,
+                    ):
+                        layer.set_output_type(out_idx, trt.DataType.FLOAT)
+                forced_fp32 += 1
+    else:
+        for i in range(total_layers):
+            layer = network.get_layer(i)
+            out_t = layer.get_output(0) if layer.num_outputs > 0 else None
+            if out_t is not None and out_t.dtype == trt.DataType.FLOAT:
+                forced_fp32 += 1
 
     serialized = builder.build_serialized_network(network, config)
     if serialized is None:
