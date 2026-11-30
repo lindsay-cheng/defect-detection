@@ -11,14 +11,14 @@ from defect_detection.models.dinomaly import DinomalyModel
 
 
 class DinomalyExportWrapper(nn.Module):
-    def __init__(self, model: DinomalyModel, use_cuda_fp16: bool = False) -> None:
+    def __init__(self, model: DinomalyModel, autocast_dtype: torch.dtype | None = None) -> None:
         super().__init__()
         self.model = model
-        self.use_cuda_fp16 = use_cuda_fp16
+        self.autocast_dtype = autocast_dtype
 
     def forward(self, image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        if self.use_cuda_fp16:
-            with torch.amp.autocast("cuda", dtype=torch.float16):
+        if self.autocast_dtype is not None:
+            with torch.amp.autocast("cuda", dtype=self.autocast_dtype):
                 return self.model.forward_anomaly_grid(image)
         return self.model.forward_anomaly_grid(image)
 
@@ -29,14 +29,20 @@ def export_dinomaly_onnx(
     batch_size: int = 1,
     opset_version: int = 17,
     mixed_fp16: bool = False,
+    mixed_bf16: bool = False,
 ) -> Path:
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     orig_device = model.device_obj
-    use_cuda_fp16 = mixed_fp16 and torch.cuda.is_available()
-    export_device = torch.device("cuda") if use_cuda_fp16 else torch.device("cpu")
+    autocast_dtype: torch.dtype | None = None
+    if torch.cuda.is_available():
+        if mixed_bf16:
+            autocast_dtype = torch.bfloat16
+        elif mixed_fp16:
+            autocast_dtype = torch.float16
+    export_device = torch.device("cuda") if autocast_dtype is not None else torch.device("cpu")
     model.to(export_device).eval()
-    wrapper = DinomalyExportWrapper(model, use_cuda_fp16=use_cuda_fp16).eval()
+    wrapper = DinomalyExportWrapper(model, autocast_dtype=autocast_dtype).eval()
     img_size = model.config.image_size
     dummy = torch.zeros(
         (batch_size, 3, img_size, img_size), dtype=torch.float32, device=export_device

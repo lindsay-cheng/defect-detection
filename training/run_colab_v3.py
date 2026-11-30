@@ -641,6 +641,26 @@ def run_tensorrt_benchmark(out_dir: Path) -> dict:
                 _trt_cuda, sample, _sync_cuda, 15, 100
             )
 
+            onnx_bf16_path = out_dir / "exports" / f"dinomaly_vits14_b{bs}_mixed_bf16.onnx"
+            export_dinomaly_onnx(
+                model, onnx_bf16_path, batch_size=bs, opset_version=17, mixed_bf16=True
+            )
+            eng_bf16_path = out_dir / "exports" / f"dinomaly_vits14_b{bs}_bf16.engine"
+            _, trt_bf16_layers = build_tensorrt_fp16_engine(onnx_bf16_path, eng_bf16_path)
+            trt_bf16_runner = TensorRTAnomalyRunner(eng_bf16_path)
+            row["trt_bf16_mb"] = round(eng_bf16_path.stat().st_size / (1024 * 1024), 2)
+            row["trt_bf16_layers"] = trt_bf16_layers
+            row["trt_bf16_parity"] = verify_export_parity(
+                model, trt_bf16_runner, sample, max_abs_tol=1e-2
+            )
+
+            def _trt_bf16_cuda(_x, t=sample_t, r=trt_bf16_runner):
+                return r.run_cuda_tensor(t)
+
+            row["trt_bf16_latency"] = benchmark_runner_latency(
+                _trt_bf16_cuda, sample, _sync_cuda, 15, 100
+            )
+
         report["batches"][str(bs)] = row
 
     _save_json(out_json, report)
