@@ -21,9 +21,9 @@ from defect_detection.models.patchcore import AnomalyPrediction
 @dataclass(frozen=True)
 class DinomalyConfig:
     backbone_name: str = "dinov2_vits14_reg"
-    resize_size: int = 448
+    resize_size: int = 392
     image_size: int = 392
-    center_crop: bool = True
+    center_crop: bool = False
     bottleneck_dropout: float = 0.2
     decoder_depth: int = 8
     num_heads: int = 6

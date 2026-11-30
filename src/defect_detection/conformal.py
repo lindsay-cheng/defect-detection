@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import beta
+from scipy.stats import beta, ks_2samp
 
 
 @dataclass(frozen=True)
@@ -20,6 +20,19 @@ class ConformalCalibrationResult:
     empirical_cal_coverage: float
     beta_coverage_ci95_low: float
     beta_coverage_ci95_high: float
+
+
+@dataclass(frozen=True)
+class ShiftDetectionResult:
+    ks_statistic: float
+    p_value: float
+    cal_median: float
+    recent_median: float
+    empirical_exceedance_rate: float
+    nominal_alpha: float
+    n_cal: int
+    n_recent: int
+    shift_detected: bool
 
 
 def min_samples_for_alpha(alpha: float) -> int:
@@ -69,17 +82,77 @@ def calibrate_split_conformal(
     )
 
 
+def detect_score_shift(
+    cal_scores: np.ndarray,
+    recent_scores: np.ndarray,
+    tau: float,
+    alpha: float,
+    p_threshold: float = 0.01,
+) -> ShiftDetectionResult:
+    cal = np.asarray(cal_scores, dtype=np.float64).reshape(-1)
+    rec = np.asarray(recent_scores, dtype=np.float64).reshape(-1)
+    if cal.size == 0 or rec.size == 0:
+        raise ValueError("cal_scores and recent_scores must be non-empty")
+    ks = ks_2samp(cal, rec, alternative="two-sided")
+    exceed = float(np.mean(rec > tau))
+    return ShiftDetectionResult(
+        ks_statistic=round(float(ks.statistic), 4),
+        p_value=float(ks.pvalue),
+        cal_median=round(float(np.median(cal)), 6),
+        recent_median=round(float(np.median(rec)), 6),
+        empirical_exceedance_rate=round(exceed, 4),
+        nominal_alpha=float(alpha),
+        n_cal=int(cal.size),
+        n_recent=int(rec.size),
+        shift_detected=bool(ks.pvalue < p_threshold),
+    )
+
+
+def recalibrate_rolling_window(
+    recent_normal_scores: np.ndarray,
+    alpha: float = 0.05,
+    window_size: int | None = None,
+) -> tuple[AnomalyConformalGuard, ConformalCalibrationResult]:
+    scores = np.asarray(recent_normal_scores, dtype=np.float64).reshape(-1)
+    if window_size is not None and scores.size > window_size:
+        scores = scores[-window_size:]
+    res = calibrate_split_conformal(scores, alpha=alpha)
+    return AnomalyConformalGuard.from_calibration(res, cal_scores=scores), res
+
+
 class AnomalyConformalGuard:
-    def __init__(self, tau: float, alpha: float = 0.10, n_cal: int = 0) -> None:
+    def __init__(
+        self,
+        tau: float,
+        alpha: float = 0.10,
+        n_cal: int = 0,
+        cal_scores: np.ndarray | None = None,
+    ) -> None:
         self.tau = float(tau)
         self.alpha = float(alpha)
         self.n_cal = int(n_cal)
+        self.cal_scores = (
+            np.asarray(cal_scores, dtype=np.float64).reshape(-1) if cal_scores is not None else None
+        )
 
     def is_anomalous(self, anomaly_score: float) -> bool:
         return float(anomaly_score) > self.tau
 
     def verdict(self, anomaly_score: float) -> str:
         return "anomalous" if self.is_anomalous(anomaly_score) else "normal"
+
+    def check_shift(
+        self, recent_scores: np.ndarray, p_threshold: float = 0.01
+    ) -> ShiftDetectionResult:
+        if self.cal_scores is None or self.cal_scores.size == 0:
+            raise ValueError("Guard has no stored cal_scores for shift detection")
+        return detect_score_shift(
+            self.cal_scores,
+            recent_scores,
+            tau=self.tau,
+            alpha=self.alpha,
+            p_threshold=p_threshold,
+        )
 
     def save_json(self, path: str | Path, extra: dict | None = None) -> Path:
         out = Path(path)
@@ -90,14 +163,25 @@ class AnomalyConformalGuard:
             "alpha": self.alpha,
             "n_cal": self.n_cal,
         }
+        if self.cal_scores is not None:
+            payload["cal_scores"] = [round(float(x), 6) for x in self.cal_scores.tolist()]
         if extra:
             payload.update(extra)
         out.write_text(json.dumps(payload, indent=2))
         return out
 
     @classmethod
-    def from_calibration(cls, result: ConformalCalibrationResult) -> AnomalyConformalGuard:
-        return cls(tau=result.tau, alpha=result.alpha, n_cal=result.n_cal)
+    def from_calibration(
+        cls,
+        result: ConformalCalibrationResult,
+        cal_scores: np.ndarray | None = None,
+    ) -> AnomalyConformalGuard:
+        return cls(
+            tau=result.tau,
+            alpha=result.alpha,
+            n_cal=result.n_cal,
+            cal_scores=cal_scores,
+        )
 
     @classmethod
     def from_json(cls, path: str | Path) -> AnomalyConformalGuard | None:
@@ -110,11 +194,15 @@ class AnomalyConformalGuard:
             tau = float("inf") if raw_tau == "inf" else float(raw_tau)
             alpha = float(data.get("alpha", 0.10))
             n_cal = int(data.get("n_cal", 0))
+            raw_scores = data.get("cal_scores")
+            cal_scores = (
+                np.asarray(raw_scores, dtype=np.float64) if raw_scores is not None else None
+            )
         except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError):
             return None
         if math.isnan(tau) or tau < 0.0:
             return None
-        return cls(tau=tau, alpha=alpha, n_cal=n_cal)
+        return cls(tau=tau, alpha=alpha, n_cal=n_cal, cal_scores=cal_scores)
 
     def to_dict(self) -> dict:
         return asdict(
@@ -156,6 +244,14 @@ class MondrianConformalGuard:
     def verdict(self, anomaly_score: float, category: str | None = None) -> str:
         return self.guard_for(category).verdict(anomaly_score)
 
+    def check_shift(
+        self,
+        recent_scores: np.ndarray,
+        category: str | None = None,
+        p_threshold: float = 0.01,
+    ) -> ShiftDetectionResult:
+        return self.guard_for(category).check_shift(recent_scores, p_threshold=p_threshold)
+
     @classmethod
     def fit(
         cls,
@@ -171,31 +267,38 @@ class MondrianConformalGuard:
             arr = np.asarray(scores_by_category[cat], dtype=np.float64).reshape(-1)
             res = calibrate_split_conformal(arr, alpha=alpha)
             per_cat_results[cat] = res
-            per_cat_guards[cat] = AnomalyConformalGuard.from_calibration(res)
+            per_cat_guards[cat] = AnomalyConformalGuard.from_calibration(res, cal_scores=arr)
             all_scores.append(arr)
-        pooled_res = calibrate_split_conformal(np.concatenate(all_scores, axis=0), alpha=alpha)
-        pooled_guard = AnomalyConformalGuard.from_calibration(pooled_res)
+        concat_scores = np.concatenate(all_scores, axis=0)
+        pooled_res = calibrate_split_conformal(concat_scores, alpha=alpha)
+        pooled_guard = AnomalyConformalGuard.from_calibration(pooled_res, cal_scores=concat_scores)
         return cls(per_cat_guards, pooled_guard, alpha=alpha), per_cat_results, pooled_res
 
     def save_json(self, path: str | Path, extra: dict | None = None) -> Path:
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
+        pooled_obj: dict[str, object] = {
+            "tau": self.pooled_fallback.tau if math.isfinite(self.pooled_fallback.tau) else "inf",
+            "n_cal": self.pooled_fallback.n_cal,
+        }
+        if self.pooled_fallback.cal_scores is not None:
+            pooled_obj["cal_scores"] = [
+                round(float(x), 6) for x in self.pooled_fallback.cal_scores.tolist()
+            ]
+        per_cat_obj: dict[str, dict[str, object]] = {}
+        for cat, g in sorted(self.per_category.items()):
+            entry: dict[str, object] = {
+                "tau": g.tau if math.isfinite(g.tau) else "inf",
+                "n_cal": g.n_cal,
+            }
+            if g.cal_scores is not None:
+                entry["cal_scores"] = [round(float(x), 6) for x in g.cal_scores.tolist()]
+            per_cat_obj[cat] = entry
         payload: dict[str, object] = {
             "mode": "mondrian",
             "alpha": self.alpha,
-            "pooled": {
-                "tau": self.pooled_fallback.tau
-                if math.isfinite(self.pooled_fallback.tau)
-                else "inf",
-                "n_cal": self.pooled_fallback.n_cal,
-            },
-            "per_category": {
-                cat: {
-                    "tau": g.tau if math.isfinite(g.tau) else "inf",
-                    "n_cal": g.n_cal,
-                }
-                for cat, g in sorted(self.per_category.items())
-            },
+            "pooled": pooled_obj,
+            "per_category": per_cat_obj,
         }
         if extra:
             payload.update(extra)
@@ -207,18 +310,22 @@ class MondrianConformalGuard:
         data = json.loads(Path(path).read_text())
         alpha = float(data["alpha"])
         p_raw = data["pooled"]["tau"]
+        p_scores = data["pooled"].get("cal_scores")
         pooled = AnomalyConformalGuard(
             tau=float("inf") if p_raw == "inf" else float(p_raw),
             alpha=alpha,
             n_cal=int(data["pooled"]["n_cal"]),
+            cal_scores=np.asarray(p_scores, dtype=np.float64) if p_scores is not None else None,
         )
         per_cat: dict[str, AnomalyConformalGuard] = {}
         for cat, info in data["per_category"].items():
             t_raw = info["tau"]
+            c_scores = info.get("cal_scores")
             per_cat[cat] = AnomalyConformalGuard(
                 tau=float("inf") if t_raw == "inf" else float(t_raw),
                 alpha=alpha,
                 n_cal=int(info["n_cal"]),
+                cal_scores=np.asarray(c_scores, dtype=np.float64) if c_scores is not None else None,
             )
         return cls(per_category=per_cat, pooled_fallback=pooled, alpha=alpha)
 

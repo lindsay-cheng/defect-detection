@@ -20,9 +20,9 @@ from defect_detection.datasets import preprocess_bgr_image
 @dataclass(frozen=True)
 class PatchCoreConfig:
     backbone_name: str = "dinov2_vits14_reg"
-    resize_size: int = 448
+    resize_size: int = 392
     image_size: int = 392
-    center_crop: bool = True
+    center_crop: bool = False
     coreset_ratio: float = 0.01
     max_unified_bank: int = 30000
     per_class_pre_subsample: int = 10000

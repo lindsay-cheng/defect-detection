@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import cv2
@@ -222,7 +223,7 @@ def calibrate_main(argv: list[str] | None = None) -> None:
         )
     else:
         res = calibrate_split_conformal(scores, alpha=args.alpha)
-        guard = AnomalyConformalGuard.from_calibration(res)
+        guard = AnomalyConformalGuard.from_calibration(res, cal_scores=scores)
         guard.save_json(args.out)
         print(
             json.dumps(
@@ -347,6 +348,7 @@ def inspect_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--conformal", type=Path, default=None)
     parser.add_argument("--category", type=str, default=None)
     parser.add_argument("--heatmap-dir", type=Path, default=None)
+    parser.add_argument("--check-shift", action="store_true")
     parser.add_argument("--image-size", type=int, default=392)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--no-pretrained", action="store_true")
@@ -405,4 +407,12 @@ def inspect_main(argv: list[str] | None = None) -> None:
         if used_fallback:
             row["threshold_source"] = "pooled_fallback"
         rows.append(row)
-    print(json.dumps(rows, indent=2))
+    if args.check_shift and guard is not None and rows:
+        batch_scores = np.array([float(r["score"]) for r in rows], dtype=np.float64)
+        if isinstance(guard, MondrianConformalGuard):
+            shift = guard.check_shift(batch_scores, category=args.category)
+        else:
+            shift = guard.check_shift(batch_scores)
+        print(json.dumps({"predictions": rows, "shift_check": asdict(shift)}, indent=2))
+    else:
+        print(json.dumps(rows, indent=2))

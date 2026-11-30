@@ -28,6 +28,7 @@ from defect_detection.datasets import (
 from defect_detection.export import (
     OnnxAnomalyRunner,
     TensorRTAnomalyRunner,
+    benchmark_end_to_end_pipeline,
     benchmark_runner_latency,
     build_tensorrt_engine,
     export_dinomaly_onnx,
@@ -662,6 +663,20 @@ def run_tensorrt_benchmark(out_dir: Path) -> dict:
             row["trt_bf16_latency"] = benchmark_runner_latency(
                 _trt_bf16_cuda, sample, _sync_cuda, 15, 100
             )
+            if bs == 1:
+                import cv2
+
+                synthetic_bgr = np.full((392, 392, 3), 128, dtype=np.uint8)
+                ok, enc = cv2.imencode(".png", synthetic_bgr)
+                if ok:
+                    row["trt_bf16_end_to_end"] = benchmark_end_to_end_pipeline(
+                        trt_bf16_runner,
+                        enc.tobytes(),
+                        image_size=392,
+                        gaussian_sigma=model.config.gaussian_sigma,
+                        warmup=10,
+                        iters=50,
+                    )
 
         report["batches"][str(bs)] = row
 

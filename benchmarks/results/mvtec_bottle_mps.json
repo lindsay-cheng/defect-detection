@@ -66,6 +66,16 @@
     "p99_ms": 170.32,
     "throughput_ips": 9.0
   },
+  "dinomaly_mps_end_to_end_900px_png": {
+    "decode_p50_ms": 16.42,
+    "preprocess_p50_ms": 7.48,
+    "infer_p50_ms": 79.95,
+    "postprocess_p50_ms": 2.49,
+    "total_p50_ms": 107.24,
+    "total_p95_ms": 125.79,
+    "total_p99_ms": 136.16,
+    "throughput_ips": 9.3
+  },
   "dinomaly_onnx_opset17": {
     "size_mb": 128.53,
     "passed": true,
