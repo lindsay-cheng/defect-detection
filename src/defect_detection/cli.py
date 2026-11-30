@@ -43,9 +43,7 @@ from defect_detection.models import (
 
 def _dataset_transform_params(dataset_name: str, backbone: str) -> tuple[int, int, bool]:
     spec = BACKBONE_SPECS[backbone]
-    if dataset_name == "visa":
-        return spec.default_image_size, spec.default_image_size, False
-    return spec.default_resize, spec.default_image_size, True
+    return spec.default_image_size, spec.default_image_size, False
 
 
 def _discover_samples(

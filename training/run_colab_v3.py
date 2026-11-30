@@ -138,8 +138,8 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
     )
 
     for backbone_name, resize_s, img_s in [
-        ("wide_resnet50_2", 256, 224),
-        ("dinov2_vits14_reg", 448, 392),
+        ("wide_resnet50_2", 224, 224),
+        ("dinov2_vits14_reg", 392, 392),
     ]:
         key = f"patchcore_per_class_{backbone_name}"
         if key not in summary:
@@ -149,13 +149,13 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
                 print(f"[mvtec {key}] ({idx}/{len(MVTEC_CATEGORIES)}) {cat}")
                 tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
                 te = discover_mvtec_samples(mvtec_dir, [cat], "test")
-                tr_x, _, _, _ = load_dataset_arrays(tr, resize_s, img_s, True, False)
-                te_x, te_m, te_y, _ = load_dataset_arrays(te, resize_s, img_s, True, True)
+                tr_x, _, _, _ = load_dataset_arrays(tr, resize_s, img_s, False, False)
+                te_x, te_m, te_y, _ = load_dataset_arrays(te, resize_s, img_s, False, True)
                 cfg = PatchCoreConfig(
                     backbone_name=backbone_name,
                     resize_size=resize_s,
                     image_size=img_s,
-                    center_crop=True,
+                    center_crop=False,
                     coreset_ratio=0.01,
                 )
                 pc = PatchCoreModel(cfg, pretrained=True)
@@ -181,8 +181,8 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
         for cat in MVTEC_CATEGORIES:
             tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
             te = discover_mvtec_samples(mvtec_dir, [cat], "test")
-            tr_x, _, _, _ = load_dataset_arrays(tr, 448, 392, True, False)
-            te_x, te_m, te_y, te_c = load_dataset_arrays(te, 448, 392, True, True)
+            tr_x, _, _, _ = load_dataset_arrays(tr, 392, 392, False, False)
+            te_x, te_m, te_y, te_c = load_dataset_arrays(te, 392, 392, False, True)
             tr_by_cat[cat] = tr_x
             te_all_x.append(te_x)
             te_all_m.append(te_m)
@@ -190,9 +190,9 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
             te_all_c.extend(te_c)
         cfg = PatchCoreConfig(
             backbone_name="dinov2_vits14_reg",
-            resize_size=448,
+            resize_size=392,
             image_size=392,
-            center_crop=True,
+            center_crop=False,
             max_unified_bank=30000,
         )
         pc_u = PatchCoreModel(cfg, pretrained=True)
@@ -230,11 +230,17 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
             print(f"[mvtec dinomaly per-class] ({idx}/{len(MVTEC_CATEGORIES)}) {cat}")
             tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
             te = discover_mvtec_samples(mvtec_dir, [cat], "test")
-            tr_x, _, _, _ = load_dataset_arrays(tr, 448, 392, True, False)
-            te_x, te_m, te_y, _ = load_dataset_arrays(te, 448, 392, True, True)
+            tr_x, _, _, _ = load_dataset_arrays(tr, 392, 392, False, False)
+            te_x, te_m, te_y, _ = load_dataset_arrays(te, 392, 392, False, True)
             iters = _per_class_iters(len(tr), batch_size=batch_size, max_epochs=80, cap=2000)
             model = DinomalyModel(
-                DinomalyConfig(backbone_name="dinov2_vits14_reg"), pretrained=True
+                DinomalyConfig(
+                    backbone_name="dinov2_vits14_reg",
+                    resize_size=392,
+                    image_size=392,
+                    center_crop=False,
+                ),
+                pretrained=True,
             )
             tr_info = train_dinomaly(
                 model,
@@ -270,9 +276,17 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
         t0 = time.perf_counter()
         tr_all = discover_mvtec_samples(mvtec_dir, MVTEC_CATEGORIES, "train")
         te_all = discover_mvtec_samples(mvtec_dir, MVTEC_CATEGORIES, "test")
-        tr_x, _, _, _ = load_dataset_arrays(tr_all, 448, 392, True, False)
-        te_x, te_m, te_y, te_c = load_dataset_arrays(te_all, 448, 392, True, True)
-        model = DinomalyModel(DinomalyConfig(backbone_name="dinov2_vits14_reg"), pretrained=True)
+        tr_x, _, _, _ = load_dataset_arrays(tr_all, 392, 392, False, False)
+        te_x, te_m, te_y, te_c = load_dataset_arrays(te_all, 392, 392, False, True)
+        model = DinomalyModel(
+            DinomalyConfig(
+                backbone_name="dinov2_vits14_reg",
+                resize_size=392,
+                image_size=392,
+                center_crop=False,
+            ),
+            pretrained=True,
+        )
         ckpt_path = ckpt_dir / "dinomaly_unified_vits14.pt"
         tr_info = train_dinomaly(
             model,
@@ -301,10 +315,18 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
         tr_all = discover_mvtec_samples(mvtec_dir, MVTEC_CATEGORIES, "train")
         te_all = discover_mvtec_samples(mvtec_dir, MVTEC_CATEGORIES, "test")
         fit_s, cal_s = split_normal_calibration(tr_all, cal_fraction=0.5, seed=42)
-        fit_x, _, _, _ = load_dataset_arrays(fit_s, 448, 392, True, False)
-        cal_x, _, _, cal_c = load_dataset_arrays(cal_s, 448, 392, True, False)
-        te_x, _, te_y, te_c = load_dataset_arrays(te_all, 448, 392, True, True)
-        model_b = DinomalyModel(DinomalyConfig(backbone_name="dinov2_vits14_reg"), pretrained=True)
+        fit_x, _, _, _ = load_dataset_arrays(fit_s, 392, 392, False, False)
+        cal_x, _, _, cal_c = load_dataset_arrays(cal_s, 392, 392, False, False)
+        te_x, _, te_y, te_c = load_dataset_arrays(te_all, 392, 392, False, True)
+        model_b = DinomalyModel(
+            DinomalyConfig(
+                backbone_name="dinov2_vits14_reg",
+                resize_size=392,
+                image_size=392,
+                center_crop=False,
+            ),
+            pretrained=True,
+        )
         train_dinomaly(
             model_b,
             fit_x,
