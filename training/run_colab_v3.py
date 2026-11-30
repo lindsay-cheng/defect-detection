@@ -145,7 +145,8 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
         if key not in summary:
             per_cat = {}
             t0 = time.perf_counter()
-            for cat in MVTEC_CATEGORIES:
+            for idx, cat in enumerate(MVTEC_CATEGORIES, start=1):
+                print(f"[mvtec {key}] ({idx}/{len(MVTEC_CATEGORIES)}) {cat}")
                 tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
                 te = discover_mvtec_samples(mvtec_dir, [cat], "test")
                 tr_x, _, _, _ = load_dataset_arrays(tr, resize_s, img_s, True, False)
@@ -221,11 +222,12 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
     if "dinomaly_per_class_vits14" not in summary:
         per_cat = {}
         t0 = time.perf_counter()
-        for cat in MVTEC_CATEGORIES:
+        for idx, cat in enumerate(MVTEC_CATEGORIES, start=1):
             cat_json = res_dir / f"mvtec_dinomaly_pc_{cat}.json"
             if cat_json.exists():
                 per_cat[cat] = json.loads(cat_json.read_text())
                 continue
+            print(f"[mvtec dinomaly per-class] ({idx}/{len(MVTEC_CATEGORIES)}) {cat}")
             tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
             te = discover_mvtec_samples(mvtec_dir, [cat], "test")
             tr_x, _, _, _ = load_dataset_arrays(tr, 448, 392, True, False)

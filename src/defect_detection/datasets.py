@@ -367,21 +367,22 @@ def load_dataset_arrays(
 def download_mvtec(
     target_dir: str | Path,
     categories: list[str] | tuple[str, ...] | None = None,
-    repo_id: str = "foersben/mvtec-ad",
+    repo_id: str = "micguida1/mvtech_anomaly_detection",
 ) -> Path:
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download
 
     out = Path(target_dir)
+    cats = list(categories) if categories is not None else list(MVTEC_CATEGORIES)
+    if all((out / c / "train" / "good").exists() for c in cats):
+        return out
     out.mkdir(parents=True, exist_ok=True)
-    allow_patterns = None
-    if categories is not None:
-        allow_patterns = [f"{c}/**" for c in categories]
-    snapshot_download(
+    archive = hf_hub_download(
         repo_id=repo_id,
+        filename="mvtec_anomaly_detection.tar.xz",
         repo_type="dataset",
-        local_dir=str(out),
-        allow_patterns=allow_patterns,
     )
+    with tarfile.open(archive, "r:xz") as tf:
+        tf.extractall(out)
     return out
 
 
