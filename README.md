@@ -38,6 +38,10 @@ Unified `Dinomaly` drops only 0.31 pts Image AUROC from 15 separate models to 1 
 
 Per-class `Dinomaly` ablations on `pcb1` and `macaroni2` (2k iters): `pcb1` hits 0.9719 Image / 0.9979 Pixel / 0.9764 AUPRO; `macaroni2` hits 0.9142 Image / 0.9978 Pixel / 0.9720 AUPRO.
 
+**Slice-based error analysis (where unified `Dinomaly` wins vs. struggles):**
+- **Biggest gains over unified `PatchCore`:** Complex multi-component layouts where a fixed memory bank loses coverage: `pcb2` (`0.9814` vs `0.8550`, `+12.64` pts), `cable` (`0.9985` vs `0.8936`, `+10.49` pts), `pcb3` (`0.9772` vs `0.8852`, `+9.20` pts I-AUROC and `+8.15` pts AUPRO), and `pcb4` (`0.9915` vs `0.9340`, `+5.75` pts). Unified `Dinomaly` reaches `1.0000` Image AUROC on 8 of 15 MVTec classes.
+- **Hardest slices & failure modes:** Small, pose-variant parts like `macaroni2` (`0.8764` I-AUROC vs `0.9163` unified `PatchCore`) and `screw` (`0.9201` I-AUROC) suffer image-level score dilution even though pixel localization stays high (`0.9554` and `0.9626` AUPRO). On `transistor`, unified `Dinomaly` wins Image AUROC (`0.9704` vs `0.9367`) but trails on AUPRO (`0.7636` vs `0.8133`) because reconstruction softens large missing-component boundaries compared to exact patch k-NN.
+
 ### 3. Split-conformal calibration: Mondrian vs Pooled (unified `Dinomaly`)
 
 | Dataset (split) | Target `alpha` | Mondrian FAR | Mondrian Recall | Pooled FAR | Pooled Recall | Recall gain (Mondrian vs Pooled) |
