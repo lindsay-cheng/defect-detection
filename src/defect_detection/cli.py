@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from defect_detection.backbones import BACKBONE_SPECS
+from defect_detection.backbones import BACKBONE_SPECS, DINOV2_TIMM_NAMES
 from defect_detection.conformal import (
     AnomalyConformalGuard,
     MondrianConformalGuard,
@@ -27,7 +27,7 @@ from defect_detection.export import (
     OnnxAnomalyRunner,
     TensorRTAnomalyRunner,
     benchmark_runner_latency,
-    build_tensorrt_fp16_engine,
+    build_tensorrt_engine,
     export_dinomaly_onnx,
     verify_export_parity,
 )
@@ -41,7 +41,7 @@ from defect_detection.models import (
 )
 
 
-def _dataset_transform_params(dataset_name: str, backbone: str) -> tuple[int, int, bool]:
+def _dataset_transform_params(backbone: str) -> tuple[int, int, bool]:
     spec = BACKBONE_SPECS[backbone]
     return spec.default_image_size, spec.default_image_size, False
 
@@ -89,6 +89,8 @@ def train_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--data-root", type=Path, default=None)
     parser.add_argument("--normal-dir", type=Path, default=None)
     parser.add_argument("--categories", nargs="+", default=None)
+    parser.add_argument("--cal-fraction", type=float, default=None)
+    parser.add_argument("--cal-count", type=int, default=None)
     parser.add_argument("--unified", action="store_true")
     parser.add_argument("--coreset-ratio", type=float, default=0.01)
     parser.add_argument("--max-unified-bank", type=int, default=30000)
@@ -100,10 +102,17 @@ def train_main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     pretrained = not args.no_pretrained
 
-    resize_size, image_size, center_crop = _dataset_transform_params(args.dataset, args.backbone)
+    if args.model == "dinomaly" and args.backbone not in DINOV2_TIMM_NAMES:
+        raise ValueError(f"Dinomaly requires a DINOv2 backbone, got: {args.backbone}")
+
+    resize_size, image_size, center_crop = _dataset_transform_params(args.backbone)
     samples = _discover_samples(
         args.dataset, args.data_root, args.normal_dir, args.categories, "train"
     )
+    if args.cal_fraction is not None or args.cal_count is not None:
+        samples, _ = split_normal_calibration(
+            samples, cal_fraction=args.cal_fraction, cal_count=args.cal_count
+        )
     train_x, _, _, cats = load_dataset_arrays(
         samples,
         resize_size=resize_size,
@@ -227,6 +236,7 @@ def export_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--onnx-out", type=Path, required=True)
     parser.add_argument("--engine-out", type=Path, default=None)
+    parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--opset", type=int, default=17)
     parser.add_argument("--device", type=str, default=None)
@@ -237,7 +247,12 @@ def export_main(argv: list[str] | None = None) -> None:
         args.checkpoint, pretrained=not args.no_pretrained, device=args.device
     )
     onnx_path = export_dinomaly_onnx(
-        model, args.onnx_out, batch_size=args.batch_size, opset_version=args.opset
+        model,
+        args.onnx_out,
+        batch_size=args.batch_size,
+        opset_version=args.opset,
+        mixed_fp16=args.precision == "fp16",
+        mixed_bf16=args.precision == "bf16",
     )
     rng = np.random.default_rng(0)
     sample = rng.standard_normal(
@@ -247,12 +262,16 @@ def export_main(argv: list[str] | None = None) -> None:
     onnx_runner = OnnxAnomalyRunner(onnx_path)
     onnx_parity = verify_export_parity(model, onnx_runner, sample, max_abs_tol=1e-2)
     payload: dict[str, object] = {
+        "precision": args.precision,
         "onnx_path": str(onnx_path),
         "onnx_parity": onnx_parity,
     }
+    parity_ok = bool(onnx_parity["passed"])
 
     if args.engine_out is not None:
-        eng_path, layer_stats = build_tensorrt_fp16_engine(onnx_path, args.engine_out)
+        eng_path, layer_stats = build_tensorrt_engine(
+            onnx_path, args.engine_out, precision=args.precision
+        )
         trt_runner = TensorRTAnomalyRunner(eng_path)
         trt_parity = verify_export_parity(model, trt_runner, sample, max_abs_tol=1e-2)
         trt_lat = benchmark_runner_latency(trt_runner, sample, warmup=10, iters=50)
@@ -260,8 +279,11 @@ def export_main(argv: list[str] | None = None) -> None:
         payload["trt_layers"] = layer_stats
         payload["trt_parity"] = trt_parity
         payload["trt_latency"] = trt_lat
+        parity_ok = parity_ok and bool(trt_parity["passed"])
 
     print(json.dumps(payload, indent=2))
+    if not parity_ok:
+        raise SystemExit(1)
 
 
 def bench_main(argv: list[str] | None = None) -> None:
@@ -306,7 +328,8 @@ def bench_main(argv: list[str] | None = None) -> None:
             payload["conformal"] = evaluate_conformal_guard(guard, test_y, scores, categories=cats)
         else:
             guard = AnomalyConformalGuard.from_json(args.conformal)
-            assert guard is not None
+            if guard is None:
+                raise ValueError(f"Invalid conformal guard file: {args.conformal}")
             payload["conformal"] = evaluate_conformal_guard(guard, test_y, scores)
 
     if args.out_json is not None:
@@ -317,21 +340,27 @@ def bench_main(argv: list[str] | None = None) -> None:
 
 def inspect_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="defect-inspect")
-    parser.add_argument("--model-type", choices=["patchcore", "dinomaly"], required=True)
+    parser.add_argument("--backend", choices=["pytorch", "onnx", "tensorrt"], default="pytorch")
+    parser.add_argument("--model-type", choices=["patchcore", "dinomaly"], default="dinomaly")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--conformal", type=Path, default=None)
     parser.add_argument("--category", type=str, default=None)
     parser.add_argument("--heatmap-dir", type=Path, default=None)
+    parser.add_argument("--image-size", type=int, default=392)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--no-pretrained", action="store_true")
     args = parser.parse_args(argv)
     pretrained = not args.no_pretrained
 
-    if args.model_type == "patchcore":
-        model = PatchCoreModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
+    if args.backend == "onnx":
+        runner = OnnxAnomalyRunner(args.checkpoint)
+    elif args.backend == "tensorrt":
+        runner = TensorRTAnomalyRunner(args.checkpoint)
+    elif args.model_type == "patchcore":
+        runner = PatchCoreModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
     else:
-        model = DinomalyModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
+        runner = DinomalyModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
 
     guard = None
     if args.conformal is not None:
@@ -350,20 +379,30 @@ def inspect_main(argv: list[str] | None = None) -> None:
         img = cv2.imread(str(sample.image_path), cv2.IMREAD_COLOR)
         if img is None:
             continue
-        pred = model.predict_bgr(img, compute_map=args.heatmap_dir is not None)
+        if args.backend in ("onnx", "tensorrt"):
+            pred = runner.predict_bgr(
+                img,
+                image_size=args.image_size,
+                compute_map=args.heatmap_dir is not None,
+            )
+        else:
+            pred = runner.predict_bgr(img, compute_map=args.heatmap_dir is not None)
         verdict = "uncalibrated"
+        used_fallback = False
         if isinstance(guard, MondrianConformalGuard):
             verdict = guard.verdict(pred.image_score, args.category)
+            used_fallback = args.category is None or args.category not in guard.per_category
         elif isinstance(guard, AnomalyConformalGuard):
             verdict = guard.verdict(pred.image_score)
         if args.heatmap_dir is not None and pred.anomaly_map.size > 0:
             overlay = _overlay_heatmap(img, pred.anomaly_map)
             cv2.imwrite(str(args.heatmap_dir / f"{sample.image_path.stem}_heatmap.png"), overlay)
-        rows.append(
-            {
-                "image": sample.image_path.name,
-                "score": round(pred.image_score, 4),
-                "verdict": verdict,
-            }
-        )
+        row: dict[str, object] = {
+            "image": sample.image_path.name,
+            "score": round(pred.image_score, 4),
+            "verdict": verdict,
+        }
+        if used_fallback:
+            row["threshold_source"] = "pooled_fallback"
+        rows.append(row)
     print(json.dumps(rows, indent=2))

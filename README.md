@@ -1,22 +1,22 @@
 # Industrial Visual Anomaly Detection
 
-PyTorch implementation and benchmark suite for visual anomaly detection (`PatchCore` and `Dinomaly`), with split-conformal calibration and ONNX / NVIDIA TensorRT deployment across 27 industrial products (MVTec AD + VisA).
+Manufacturing lines inspect dozens of product types where real defects are rare and unpredictable, so models must train on **normal images only**. This repo implements an end-to-end visual inspection pipeline in PyTorch (`PatchCore` baseline and unified `Dinomaly` on frozen `DINOv2-ViT-S/14-reg`), sets statistically controlled pass/fail thresholds via Mondrian split-conformal calibration, and exports to ONNX / NVIDIA TensorRT 11 (`BF16`) for `2 ms` GPU inference.
 
-## Architecture
+![MVTec AD Bottle Defect Heatmaps](assets/defect_heatmaps.png)
 
-- **Shared representation:** Frozen `timm` `vit_small_patch14_reg4_dinov2.lvd142m` (`28x28` patch grid at `392x392`, intermediate blocks `[2..5]` and `[6..9]`, stripping CLS + 4 register tokens), plus `wide_resnet50_2` and `resnet18` CNN baselines.
-- **PatchCore (Roth et al., CVPR 2022):** Zero-training memory bank with Johnson-Lindenstrauss projection, greedy minimax coreset subsampling, class-balanced 2-stage stratified coreset (per-class coreset merged into one unified bank), and 2D-chunked exact L2 k-NN.
-- **Dinomaly (Guo et al., CVPR 2025):** Trained noisy bottleneck MLP (`drop=0.2`), 8 `LinearAttention2` decoder blocks (FP32-upcast `LayerNorm` and attention reductions), hard-mining cosine loss (`p_final=0.9`), vendored sync-free `StableAdamW`, and frozen-encoder feature caching.
-- **Dual-protocol split-conformal calibration:**
-  - *Protocol A (paper parity):* Full `D_train` for Image-AUROC, Pixel-AUROC, AUPRO@0.30, and F1-max.
-  - *Protocol B (leak-free calibration):* Disjoint split of `D_train = D_fit + D_cal` (keeping `D_test` untouched): `50/50` on MVTec AD and `n_cal = 200` per class on VisA, comparing **Mondrian (per-class)** vs **Pooled** conformal guards.
-- **Deployment:** Static-shape ONNX Opset 17 export (`dynamo=False`) and strongly-typed NVIDIA TensorRT 11 engine compilation (`BF16`/`FP16` mixed precision with FP32-protected `LayerNorm`, `LinearAttention2` reductions, and cosine norms), gated on `max_abs_error <= 1e-2` vs PyTorch FP32.
+## How it works
+
+1. **Unified multi-class anomaly detection (`models/dinomaly.py`, `models/patchcore.py`):** Compares `PatchCore` (CVPR 2022 memory bank + stratified coreset + chunked exact L2 k-NN) against `Dinomaly` (CVPR 2025 noisy bottleneck + 8-block FP32-safe `LinearAttention2` decoder + hard-mining cosine loss + `StableAdamW`) on the same frozen `timm` `vit_small_patch14_reg4_dinov2.lvd142m` backbone (`28x28` grid at `392x392`, blocks `[2..5]` and `[6..9]`, stripping CLS + 4 register tokens). One unified `Dinomaly` model replaces 15-27 per-product models with minimal accuracy drop.
+2. **Leak-free pass/fail calibration (`conformal.py`):** Unifying multiple products into one model creates different anomaly score scales per product, so a single global cutoff hurts recall. Holding out a clean calibration split of normal images (`D_train = D_fit + D_cal`, keeping `D_test` untouched) and calibrating per product (Mondrian split-conformal) keeps false alarms near target `alpha` while adding `+4.8` to `+10.7` pts defect recall over a pooled threshold.
+3. **ONNX / TensorRT 11 deployment with parity gating (`export.py`, `cli.py`):** Exports static ONNX Opset 17 (`dynamo=False`) and strongly-typed TensorRT 11 engines (`bf16`, `fp16`, or `fp32`), verifies output parity against PyTorch FP32 (`max_abs_error <= 1e-2`), and runs directly inside `defect-inspect --backend onnx|tensorrt`.
 
 ## Benchmark results (NVIDIA A100-SXM4-40GB)
 
+![Calibration and TensorRT Summary](assets/benchmark_summary.png)
+
 Raw JSON outputs live in `benchmarks/results/mvtec_15class_summary.json`, `benchmarks/results/visa_12class_summary.json`, and `benchmarks/results/cuda_tensorrt_benchmark.json`.
 
-### 1. MVTec AD (15 classes, 5,354 images, 2x2 controlled matrix)
+### 1. MVTec AD (15 classes, 5,354 images)
 
 | Model | Mode | Backbone | Image AUROC | Pixel AUROC | AUPRO@0.30 | F1-max |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
@@ -48,7 +48,7 @@ Per-class `Dinomaly` ablations on `pcb1` and `macaroni2` (2k iters): `pcb1` hits
 | MVTec AD (`n_fit=1,814`, `n_cal=1,815`, `50/50`) | 0.05 | 0.1071 | **0.9452** | 0.1071 | 0.8975 | **+4.77 pts** |
 | MVTec AD (`n_fit=1,814`, `n_cal=1,815`, `50/50`) | 0.10 | 0.1799 | **0.9666** | 0.1820 | 0.9189 | **+4.77 pts** |
 
-On VisA (i.i.d. `1cls.csv` split, `n_cal=200`/class), empirical normal FAR tracks target `alpha` tightly (`0.0104`, `0.0426`, `0.0998`), and Mondrian per-class calibration gains +7.50 to +10.66 pts defect recall over a pooled threshold because unified anomaly score scales vary across product categories. On MVTec AD, empirical FAR sits above nominal `alpha` due to minor capture shift between `train/good` and `test/good`, while Mondrian still adds +4.77 pts recall at identical FAR.
+On VisA (i.i.d. `1cls.csv` split, `n_cal=200`/class), empirical normal FAR tracks target `alpha` tightly (`0.0104`, `0.0426`, `0.0998`), and Mondrian per-class calibration gains +7.50 to +10.66 pts defect recall over a pooled threshold. On MVTec AD, empirical FAR sits above nominal `alpha` due to minor capture shift between `train/good` and `test/good`, while Mondrian still adds +4.77 pts recall at identical FAR.
 
 ### 4. CUDA inference & TensorRT 11 deployment (unified `Dinomaly`, `392x392`)
 
@@ -64,12 +64,33 @@ On VisA (i.i.d. `1cls.csv` split, `n_cal=200`/class), empirical normal FAR track
 - **Negative result caught by the parity gate:** Strongly-typed TensorRT 11 `FP16` overflows to `NaN` because DINOv2 register-token activations spike past FP16's `65,504` ceiling. Switching the strongly-typed ONNX export to `BF16` (preserving FP32's 8-bit exponent range) passes parity cleanly at **1.99 ms p50 (503.7 img/s, 7.18x over Eager FP32 and 3.06x over `torch.compile` BF16)** at `b=1` and **1,150.1 img/s (6.44x over Eager)** at `b=8`.
 - Local Apple M4 Air MPS reference (`benchmarks/results/mvtec_bottle_mps.json`): `111.17 ms` p50 (`9.0 img/s`) at `b=1`.
 
+## Setup and usage
+
+Requires Python >= 3.11.
+
+```bash
+python -m venv venv
+source venv/bin/activate
+pip install -e ".[dev,export]"
+pytest -q
+```
+
+End-to-end CLI workflow (MVTec AD, VisA, or any `--normal-dir` folder):
+
+```bash
+defect-train --model dinomaly --dataset mvtec --data-root dataset/mvtec --categories bottle --cal-fraction 0.5 --iters 500 --out artifacts/bottle.pt
+defect-calibrate --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --cal-fraction 0.5 --alpha 0.05 --out artifacts/bottle_conformal.json
+defect-export --checkpoint artifacts/bottle.pt --precision bf16 --onnx-out artifacts/bottle_b1.onnx --engine-out artifacts/bottle_b1_bf16.engine
+defect-bench --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --conformal artifacts/bottle_conformal.json
+defect-inspect --backend tensorrt --checkpoint artifacts/bottle_b1_bf16.engine --input-dir path/to/images --conformal artifacts/bottle_conformal.json --heatmap-dir artifacts/heatmaps
+```
+
+Use `--backend pytorch` (default) or `--backend onnx` in `defect-inspect` when running without TensorRT.
+
 ## Layout
 
 ```text
 src/defect_detection/
-  config.py          EngineConfig dataclass + YAML loader
-  logging.py         logging setup
   datasets.py        MVTec AD and VisA (split_csv/1cls.csv, mask > 0) loaders
   backbones.py       DINOv2-ViT-S/14-reg, WideResNet50-2, ResNet18 feature extractors
   conformal.py       pooled and Mondrian split-conformal calibration + guards
@@ -83,25 +104,4 @@ training/
   run_benchmarks.py       resumable 27-class MVTec AD + VisA + TensorRT benchmark runner
   colab_benchmarks.ipynb  Colab A100/L4 launcher
   README.md               Colab launch instructions
-```
-
-## Setup and usage
-
-Requires Python >= 3.11.
-
-```bash
-python -m venv venv
-source venv/bin/activate
-pip install -e ".[dev,export]"
-pytest -q
-```
-
-CLI examples (MVTec AD, VisA, or any custom `--normal-dir` folder):
-
-```bash
-defect-train --model dinomaly --dataset mvtec --data-root dataset/mvtec --categories bottle --iters 500 --out artifacts/bottle.pt
-defect-calibrate --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --cal-fraction 0.5 --alpha 0.05 --out artifacts/bottle_conformal.json
-defect-export --checkpoint artifacts/bottle.pt --onnx-out artifacts/bottle_b1.onnx --engine-out artifacts/bottle_b1_bf16.engine
-defect-bench --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --conformal artifacts/bottle_conformal.json
-defect-inspect --model-type dinomaly --checkpoint artifacts/bottle.pt --input-dir path/to/images --conformal artifacts/bottle_conformal.json --heatmap-dir artifacts/heatmaps
 ```

@@ -3,11 +3,15 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import cv2
 import numpy as np
 import torch
 import torch.nn as nn
+from scipy.ndimage import gaussian_filter
 
+from defect_detection.datasets import preprocess_bgr_image
 from defect_detection.models.dinomaly import DinomalyModel
+from defect_detection.models.patchcore import AnomalyPrediction
 
 
 class DinomalyExportWrapper(nn.Module):
@@ -48,20 +52,21 @@ def export_dinomaly_onnx(
         (batch_size, 3, img_size, img_size), dtype=torch.float32, device=export_device
     )
 
-    with torch.no_grad():
-        torch.onnx.export(
-            wrapper,
-            (dummy,),
-            str(out),
-            export_params=True,
-            opset_version=opset_version,
-            do_constant_folding=True,
-            input_names=["image"],
-            output_names=["image_score", "anomaly_grid"],
-            dynamo=False,
-        )
-
-    model.to(orig_device)
+    try:
+        with torch.no_grad():
+            torch.onnx.export(
+                wrapper,
+                (dummy,),
+                str(out),
+                export_params=True,
+                opset_version=opset_version,
+                do_constant_folding=True,
+                input_names=["image"],
+                output_names=["image_score", "anomaly_grid"],
+                dynamo=False,
+            )
+    finally:
+        model.to(orig_device)
     return out
 
 
@@ -87,10 +92,11 @@ def _should_force_fp32_trt_layer(layer) -> bool:
     return False
 
 
-def build_tensorrt_fp16_engine(
+def build_tensorrt_engine(
     onnx_path: str | Path,
     engine_path: str | Path,
     workspace_gb: float = 4.0,
+    precision: str = "bf16",
 ) -> tuple[Path, dict[str, int]]:
     import tensorrt as trt
 
@@ -114,7 +120,7 @@ def build_tensorrt_fp16_engine(
 
     total_layers = network.num_layers
     forced_fp32 = 0
-    if hasattr(trt.BuilderFlag, "FP16"):
+    if precision == "fp16" and hasattr(trt.BuilderFlag, "FP16"):
         config.set_flag(trt.BuilderFlag.FP16)
         if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
             config.set_flag(trt.BuilderFlag.OBEY_PRECISION_CONSTRAINTS)
@@ -129,6 +135,13 @@ def build_tensorrt_fp16_engine(
                         trt.DataType.HALF,
                     ):
                         layer.set_output_type(out_idx, trt.DataType.FLOAT)
+                forced_fp32 += 1
+    elif precision == "bf16" and hasattr(trt.BuilderFlag, "BF16"):
+        config.set_flag(trt.BuilderFlag.BF16)
+        for i in range(total_layers):
+            layer = network.get_layer(i)
+            out_t = layer.get_output(0) if layer.num_outputs > 0 else None
+            if out_t is not None and out_t.dtype == trt.DataType.FLOAT:
                 forced_fp32 += 1
     else:
         for i in range(total_layers):
@@ -145,6 +158,31 @@ def build_tensorrt_fp16_engine(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(bytes(serialized))
     return out, {"total_layers": total_layers, "forced_fp32_layers": forced_fp32}
+
+
+def _runner_predict_bgr(
+    runner,
+    image_bgr: np.ndarray,
+    image_size: int = 392,
+    gaussian_sigma: float = 4.0,
+    compute_map: bool = True,
+) -> AnomalyPrediction:
+    tensor = preprocess_bgr_image(
+        image_bgr,
+        resize_size=image_size,
+        image_size=image_size,
+        center_crop=False,
+    )[None, ...]
+    scores, grids = runner(tensor)
+    if not compute_map:
+        return AnomalyPrediction(
+            image_score=float(scores[0]),
+            anomaly_map=np.zeros((0, 0), dtype=np.float32),
+        )
+    up = cv2.resize(grids[0], (image_size, image_size), interpolation=cv2.INTER_LINEAR)
+    if gaussian_sigma > 0.0:
+        up = gaussian_filter(up, sigma=gaussian_sigma).astype(np.float32)
+    return AnomalyPrediction(image_score=float(scores[0]), anomaly_map=up)
 
 
 class OnnxAnomalyRunner:
@@ -164,6 +202,21 @@ class OnnxAnomalyRunner:
         scores, grids = self.session.run(None, {self.input_name: x})
         return np.asarray(scores, dtype=np.float32), np.asarray(grids, dtype=np.float32)
 
+    def predict_bgr(
+        self,
+        image_bgr: np.ndarray,
+        image_size: int = 392,
+        gaussian_sigma: float = 4.0,
+        compute_map: bool = True,
+    ) -> AnomalyPrediction:
+        return _runner_predict_bgr(
+            self,
+            image_bgr,
+            image_size=image_size,
+            gaussian_sigma=gaussian_sigma,
+            compute_map=compute_map,
+        )
+
 
 class TensorRTAnomalyRunner:
     def __init__(self, engine_path: str | Path) -> None:
@@ -180,6 +233,11 @@ class TensorRTAnomalyRunner:
         self.grid_name = self.engine.get_tensor_name(2)
 
     def run_cuda_tensor(self, x_cuda: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        expected = tuple(self.engine.get_tensor_shape(self.input_name))
+        if tuple(x_cuda.shape) != expected:
+            raise ValueError(f"Expected input shape {expected}, got {tuple(x_cuda.shape)}")
+        if not x_cuda.is_cuda or x_cuda.dtype != torch.float32 or not x_cuda.is_contiguous():
+            x_cuda = x_cuda.to(device="cuda", dtype=torch.float32).contiguous()
         score_shape = tuple(self.engine.get_tensor_shape(self.score_name))
         grid_shape = tuple(self.engine.get_tensor_shape(self.grid_name))
         scores = torch.empty(score_shape, dtype=torch.float32, device="cuda")
@@ -198,6 +256,21 @@ class TensorRTAnomalyRunner:
         x = torch.from_numpy(np.ascontiguousarray(batch_nchw, dtype=np.float32)).cuda()
         scores, grids = self.run_cuda_tensor(x)
         return scores.cpu().numpy(), grids.cpu().numpy()
+
+    def predict_bgr(
+        self,
+        image_bgr: np.ndarray,
+        image_size: int = 392,
+        gaussian_sigma: float = 4.0,
+        compute_map: bool = True,
+    ) -> AnomalyPrediction:
+        return _runner_predict_bgr(
+            self,
+            image_bgr,
+            image_size=image_size,
+            gaussian_sigma=gaussian_sigma,
+            compute_map=compute_map,
+        )
 
 
 @torch.no_grad()
@@ -220,7 +293,7 @@ def verify_export_parity(
     grid_max_diff = float(np.max(np.abs(pt_g - exp_g)))
     grid_mse = float(np.mean((pt_g - exp_g) ** 2))
     finite = bool(np.isfinite(exp_s).all() and np.isfinite(exp_g).all())
-    passed = finite and grid_max_diff <= max_abs_tol
+    passed = finite and score_max_diff <= max_abs_tol and grid_max_diff <= max_abs_tol
     return {
         "passed": passed,
         "finite": finite,

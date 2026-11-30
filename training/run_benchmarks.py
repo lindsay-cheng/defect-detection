@@ -29,7 +29,7 @@ from defect_detection.export import (
     OnnxAnomalyRunner,
     TensorRTAnomalyRunner,
     benchmark_runner_latency,
-    build_tensorrt_fp16_engine,
+    build_tensorrt_engine,
     export_dinomaly_onnx,
     verify_export_parity,
 )
@@ -626,7 +626,7 @@ def run_tensorrt_benchmark(out_dir: Path) -> dict:
                 model, onnx_fp16_path, batch_size=bs, opset_version=17, mixed_fp16=True
             )
             eng_path = out_dir / "exports" / f"dinomaly_vits14_b{bs}_fp16.engine"
-            _, trt_layers = build_tensorrt_fp16_engine(onnx_fp16_path, eng_path)
+            _, trt_layers = build_tensorrt_engine(onnx_fp16_path, eng_path, precision="fp16")
             trt_runner = TensorRTAnomalyRunner(eng_path)
             row["trt_fp16_mb"] = round(eng_path.stat().st_size / (1024 * 1024), 2)
             row["trt_fp16_layers"] = trt_layers
@@ -646,7 +646,9 @@ def run_tensorrt_benchmark(out_dir: Path) -> dict:
                 model, onnx_bf16_path, batch_size=bs, opset_version=17, mixed_bf16=True
             )
             eng_bf16_path = out_dir / "exports" / f"dinomaly_vits14_b{bs}_bf16.engine"
-            _, trt_bf16_layers = build_tensorrt_fp16_engine(onnx_bf16_path, eng_bf16_path)
+            _, trt_bf16_layers = build_tensorrt_engine(
+                onnx_bf16_path, eng_bf16_path, precision="bf16"
+            )
             trt_bf16_runner = TensorRTAnomalyRunner(eng_bf16_path)
             row["trt_bf16_mb"] = round(eng_bf16_path.stat().st_size / (1024 * 1024), 2)
             row["trt_bf16_layers"] = trt_bf16_layers
@@ -690,7 +692,7 @@ def main() -> None:
         print("Running Stage 2: VisA 12-class + Protocol B Conformal...")
         run_visa_suite(args.data_root, args.out_dir, batch_size=args.batch_size)
     if args.stage in ("all", "tensorrt"):
-        print("Running Stage 3: CUDA PyTorch vs TensorRT FP16 Benchmark...")
+        print("Running Stage 3: CUDA PyTorch vs TensorRT Benchmark...")
         trt = run_tensorrt_benchmark(args.out_dir)
         print(json.dumps(trt, indent=2))
 

@@ -5,7 +5,6 @@ from defect_detection.backbones import (
     build_feature_extractor,
     resolve_torch_device,
 )
-from defect_detection.config import EngineConfig
 from defect_detection.conformal import (
     AnomalyConformalGuard,
     ConformalCalibrationResult,
@@ -33,7 +32,6 @@ __all__ = [
     "DINOv2FeatureExtractor",
     "DinomalyConfig",
     "DinomalyModel",
-    "EngineConfig",
     "MondrianConformalGuard",
     "PatchCoreConfig",
     "PatchCoreModel",
