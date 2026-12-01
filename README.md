@@ -1,22 +1,23 @@
 # Industrial Visual Anomaly Detection
 
-Factories run dozens of product lines, and real defects are too rare and unpredictable to label in advance. Instead of collecting photos of every possible scratch, crack, or missing part, these models learn what a normal product looks like and flag anything that deviates.
+On a real inspection line, the one thing you do not have is a labeled dataset of every defect that might show up. A glass bottle can chip on the rim, crack along the base, or pick up stray debris in ways you have never photographed before. The practical way around that is to train only on normal parts and flag anything that fails to match them.
 
-- **One model, 27 products:** Unified `Dinomaly` replaces 15 to 27 separate per-product models (`0.9895` Image AUROC on MVTec AD, `0.9687` on VisA).
-- **Zero-defect pass/fail cutoffs:** Per-product (Mondrian) conformal calibration sets reliable thresholds using only normal images, adding `+4.77` to `+10.66` points of defect recall over a global cutoff at the same false-alarm budget.
-- **1.99 ms GPU inference:** Strongly-typed TensorRT 11 `BF16` runs `7.18x` faster than PyTorch Eager FP32 (`503.7 img/s` at batch 1) while avoiding an FP16 `NaN` overflow caught by the export parity gate.
+This repository trains normal-only visual inspection models in PyTorch (`PatchCore` and `Dinomaly` on a frozen `DINOv2` backbone), sets per-product pass/fail thresholds without defect labels using split-conformal calibration, and exports the unified model to ONNX and NVIDIA TensorRT 11.
 
 ![MVTec AD Bottle Defect Heatmaps](assets/defect_heatmaps.png)
+*MVTec AD `bottle` test images run through `Dinomaly` with split-conformal calibration (`alpha=0.05`, a 5% target false-alarm rate, threshold `tau=0.142`). Columns show the raw input, ground-truth defect mask, anomaly heatmap, and final overlay with its pass/reject verdict.*
 
-## How the pipeline works
+## How it works
 
-1. **Learn normal (`models/dinomaly.py`, `models/patchcore.py`):** Both models extract patch features from a frozen `DINOv2` backbone (`dinov2_vits14_reg`, `392x392` input, `28x28` grid). `PatchCore` stores subsampled normal patches in a k-NN memory bank and scores anomalies by distance. `Dinomaly` feeds normal patches through a noisy bottleneck (noise that prevents trivial identity copying) and an 8-block linear-attention decoder, flagging areas it fails to reconstruct.
-2. **Calibrate pass/fail cutoffs (`conformal.py`):** A single unified model outputs different score scales for different products (a normal screw does not score like a normal circuit board). Holding out clean normal images (`D_fit` for training, `D_cal` for calibration, keeping `D_test` untouched) lets us set a separate threshold `tau` per product via Mondrian split-conformal calibration, keeping false alarms near target `alpha`.
-3. **Compile for GPU (`export.py`, `cli.py`):** Exports `Dinomaly` to static ONNX (Opset 17) and strongly-typed TensorRT 11 engines (`bf16`, `fp16`, or `fp32`), gated by an automated `1e-2` parity check against PyTorch FP32 before `defect-inspect` runs it.
+Both models read 392x392 images through the same frozen `dinov2_vits14_reg` backbone (a 28x28 patch grid). `PatchCore` builds a k-NN memory bank from subsampled normal patches and scores new images by distance to the nearest stored patch. `Dinomaly` instead passes normal patch features through a noisy bottleneck (noise keeps the network from learning a trivial copy) and an 8-block linear-attention decoder, then flags regions the decoder fails to reconstruct. Because `Dinomaly` handles multiple object types in one network, a single model replaces 12 to 15 separate per-product models with almost no accuracy drop.
+
+A normal screw and a normal circuit board do not share the same anomaly score range, even inside one model. A single global cutoff ends up too loose for one product and too tight for another. To fix that without touching defect labels, `conformal.py` holds out a clean calibration split of normal images (`D_fit` for training, `D_cal` for calibration, `D_test` untouched) and computes a separate threshold `tau` per product (Mondrian split-conformal calibration).
+
+For deployment, `export.py` writes static ONNX (Opset 17) and compiles strongly-typed TensorRT 11 engines (`bf16`, `fp16`, or `fp32`). An automated parity check compares the exported engine against PyTorch FP32 (`max_abs_error <= 1e-2`) before `defect-inspect` will run it.
 
 ## Benchmark results (NVIDIA A100-SXM4-40GB)
 
-Scored on image detection (`Image AUROC`), pixel localization (`Pixel AUROC` and `AUPRO@0.30`, per-region overlap up to 0.30 FPR), and best image F1 (`F1-max`). `PatchCore` banks use coreset subsampling (`1%` of normal patches per class, or a `30k`/`36k`-patch unified cap). Raw JSONs live in `benchmarks/results/`.
+The tables below report image-level detection (`Image AUROC`), pixel-level localization (`Pixel AUROC` and `AUPRO@0.30`, per-region overlap up to 0.30 false-positive rate), and best image-level F1 (`F1-max`). `PatchCore` uses coreset subsampling (`1%` of normal patches per class, or a `30k`/`36k`-patch cap when unified). Full JSON logs are in `benchmarks/results/`.
 
 ### 1. MVTec AD (15 classes, 5,354 images)
 
@@ -28,7 +29,7 @@ Scored on image detection (`Image AUROC`), pixel localization (`Pixel AUROC` and
 | `Dinomaly` | Per-class (15 models) | `dinov2_vits14_reg` | **0.9926** | **0.9851** | **0.9542** | **0.9842** |
 | `Dinomaly` (10k iters) | Unified (1 model) | `dinov2_vits14_reg` | 0.9895 | 0.9832 | 0.9521 | 0.9838 |
 
-One unified `Dinomaly` model stays within `0.31` points of 15 separate per-class models on Image AUROC, and beats unified `PatchCore` by `2.23` points on Image AUROC and `0.42` points on AUPRO@0.30.
+Collapsing 15 separate `Dinomaly` models into one costs 0.31 points of Image AUROC, and the unified model still beats unified `PatchCore` by 2.23 points on Image AUROC and 0.42 points on AUPRO@0.30.
 
 ### 2. VisA (12 multi-instance classes, 10,821 images)
 
@@ -38,10 +39,12 @@ One unified `Dinomaly` model stays within `0.31` points of 15 separate per-class
 | `PatchCore` (36k bank) | Unified (1 bank) | `dinov2_vits14_reg` | 0.9426 | 0.9837 | 0.9242 | 0.9014 |
 | `Dinomaly` (10k iters) | Unified (1 model) | `dinov2_vits14_reg` | 0.9687 | **0.9879** | **0.9447** | **0.9384** |
 
-- **Where unified `Dinomaly` wins:** Complex multi-part boards where a fixed memory bank loses coverage (`pcb2` `+12.64` pts to `0.9814` Image AUROC, `cable` `+10.49` pts to `0.9985`, `pcb3` `+9.20` pts to `0.9772`, `pcb4` `+5.75` pts to `0.9915`). Hits `1.0000` Image AUROC on 8 of 15 MVTec classes.
-- **Hardest categories:** Small, pose-variable parts like `macaroni2` (`0.8764` vs `0.9163` unified `PatchCore`) and `screw` (`0.9201` Image AUROC) lose contrast in the image score, though pixel localization stays high (`0.9554` and `0.9626` AUPRO@0.30). On `transistor`, reconstruction blurs large missing-component edges (`0.7636` vs `0.8133` AUPRO@0.30) even while winning Image AUROC (`0.9704` vs `0.9367`).
+The gap over unified `PatchCore` is largest on busy, multi-part boards where a fixed memory bank runs out of coverage: `pcb2` jumps 12.64 points (to `0.9814` Image AUROC), `pcb3` jumps 9.20 points (`0.9772`), and `pcb4` jumps 5.75 points (`0.9915`). On MVTec AD, `cable` jumps 10.49 points (`0.9985`), and unified `Dinomaly` hits `1.0000` Image AUROC on 8 of 15 classes.
+
+It still struggles in two predictable places. Small parts that rotate freely, like `macaroni2` (`0.8764` vs `0.9163` unified `PatchCore`) and `screw` (`0.9201`), lose signal in the image-level score even when pixel localization stays above `0.95` AUPRO@0.30. On `transistor`, reconstruction softens the edges of large missing components (`0.7636` vs `0.8133` AUPRO@0.30), even though it wins on Image AUROC (`0.9704` vs `0.9367`).
 
 ![Calibration and TensorRT Summary](assets/benchmark_summary.png)
+*Left: defect recall for per-class (Mondrian) vs global (pooled) conformal thresholds across all five benchmark settings. Middle: empirical normal false-alarm rate against target `alpha` (green tracks target on i.i.d. VisA; orange shows capture-shift overshoot on MVTec AD). Right: batch-1 A100 forward-pass latency across runtimes, including the TensorRT FP16 `NaN` failure caught by the parity check.*
 
 ### 3. Split-conformal calibration: Mondrian vs Pooled (unified `Dinomaly`)
 
@@ -53,13 +56,13 @@ One unified `Dinomaly` model stays within `0.31` points of 15 separate per-class
 | MVTec AD (`n_fit=1,814`, `n_cal=1,815`, `50/50`) | 0.05 | 0.1071 | **0.9452** | 0.1071 | 0.8975 | **+4.77 pts** |
 | MVTec AD (`n_fit=1,814`, `n_cal=1,815`, `50/50`) | 0.10 | 0.1799 | **0.9666** | 0.1820 | 0.9189 | **+4.77 pts** |
 
-- **Clean i.i.d. split (VisA `1cls.csv`):** False alarms track `alpha` closely (`0.0104`, `0.0426`, `0.0998`), and Mondrian adds `+7.50` to `+10.66` points of recall over a single global (pooled) cutoff at `alpha >= 0.05`. At `alpha=0.01`, Mondrian trails slightly (`-1.08` pts) because 200 calibration images leave only 2 tail samples per class.
-- **Capture shift (MVTec AD `50/50` split of `train/good`):** Minor lighting and camera shift between `train/good` and `test/good` pushes empirical FAR above target (`0.1071` at `0.05`, `2.1x` target), yet Mondrian still gains `+4.77` points of recall at the same false-alarm rate.
-- **Production drift guard (`conformal.py`):** Guards persist their reference `cal_scores` distribution. Running `defect-inspect --check-shift` executes a two-sample Kolmogorov-Smirnov test (`p < 0.01`) and updates the threshold `tau` via `recalibrate_rolling_window` on verified normal frames without labeled defects.
+On VisA (`1cls.csv`, i.i.d. splits with 200 calibration images per class), the empirical false-alarm rate lands right on `alpha` (`0.0104`, `0.0426`, `0.0998`), and per-class thresholds add 7.50 to 10.66 points of recall over a pooled cutoff at `alpha >= 0.05`. At `alpha=0.01`, Mondrian loses 1.08 points because 200 images only leave 2 tail samples per class to estimate the 99th percentile.
+
+MVTec AD shows what happens when the i.i.d. assumption breaks. Minor lighting and camera shift between `train/good` and `test/good` pushes the empirical false-alarm rate to `0.1071` at `alpha=0.05` (2.1x target), though Mondrian still adds 4.77 points of recall at the same false-alarm rate. To catch that kind of drift on a live line without defect labels, the saved conformal artifact stores its reference `cal_scores` distribution. Passing `--check-shift` to `defect-inspect` runs a two-sample Kolmogorov-Smirnov test (`p < 0.01`) to flag drift, and `recalibrate_rolling_window` in `conformal.py` refits `tau` once fresh normal frames are verified.
 
 ### 4. CUDA inference & TensorRT 11 deployment (unified `Dinomaly`, `392x392`)
 
-Kernel-only latency (`forward_anomaly_grid`), excluding image decode, resize/normalize, host-device copies, and heatmap smoothing:
+Timings below measure the on-device GPU forward pass (`forward_anomaly_grid`) only, excluding image decode, resize/normalize, host-device copies, and heatmap smoothing.
 
 | Runtime (NVIDIA A100-SXM4-40GB) | Batch 1 p50 | Batch 1 img/s | Batch 8 p50 | Batch 8 img/s | Size | Parity vs PyTorch FP32 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -70,8 +73,9 @@ Kernel-only latency (`forward_anomaly_grid`), excluding image decode, resize/nor
 | TensorRT 11 (`fp16`, 531/1977 FP32 layers) | 2.40 ms | 416.2 | 6.30 ms | 1,269.7 | 72.53 MB | **FAIL (`NaN`)** |
 | **TensorRT 11 (`bf16`, 531/1977 FP32 layers)** | **1.99 ms** | **503.7** | **6.96 ms** | **1,150.1** | **73.05 MB** | **PASS (`grid_max_diff=0.0020`, `mse=2.5e-7`)** |
 
-- **Why `BF16` and not `FP16`:** DINOv2 register-token activations spike past FP16's `65,504` ceiling and overflow to `NaN` in TensorRT. Our `1e-2` parity gate caught that immediately. Strongly-typed `BF16` (explicitly locking sensitive layers, leaving 531/1977 layers in FP32) preserves FP32's exponent range, passes parity, and hits `1.99 ms` p50 at batch 1 (`7.18x` over Eager FP32, `3.06x` over `torch.compile`) and `1,150.1 img/s` at batch 8 (`6.44x` over Eager).
-- **Watch the CPU bottleneck:** Full end-to-end GPU latency is not yet benchmarked on A100, but a local 900x900 MVTec `bottle` PNG profile on an Apple M4 Air (`benchmarks/results/mvtec_bottle_mps.json`) measures `107.24 ms` p50 (`136.16 ms` p99): `16.42 ms` PNG decode (`cv2.imdecode`), `7.48 ms` resize/normalize, `79.95 ms` MPS forward pass, and `2.49 ms` upsample/blur. Because CPU pre- and post-processing (`26.39 ms`) takes ~13x longer than the `1.99 ms` A100 TensorRT kernel, production L4, T4, or Jetson deployments should move decode and preprocessing onto the GPU (such as nvJPEG/DALI and GPU Gaussian blur).
+TensorRT `FP16` looks fast on paper at 2.40 ms, but the parity check caught it overflowing to `NaN` because DINOv2 register-token activations spike past FP16's `65,504` ceiling. Switching to strongly-typed `BF16` (explicitly locking sensitive layers, leaving 531/1977 layers in FP32) keeps FP32's exponent range, passes parity, and finishes in 1.99 ms p50 at batch 1 (`7.18x` faster than Eager FP32 and `3.06x` faster than `torch.compile`) and 1,150.1 img/s at batch 8 (`6.44x` over Eager).
+
+The GPU kernel is not the end-to-end bottleneck. A local profile of a 900x900 MVTec `bottle` PNG on an Apple M4 Air (`benchmarks/results/mvtec_bottle_mps.json`) takes `107.24 ms` p50 (`136.16 ms` p99): `16.42 ms` PNG decode (`cv2.imdecode`), `7.48 ms` resize/normalize, `79.95 ms` MPS forward pass, and `2.49 ms` upsample/blur. CPU pre- and post-processing alone (`26.39 ms`) takes roughly 13x longer than the `1.99 ms` A100 TensorRT kernel, so L4, T4, or Jetson deployments need GPU-side decode and preprocessing (such as nvJPEG/DALI and GPU Gaussian blur) to actually see that speedup.
 
 ## Setup and usage
 
@@ -84,7 +88,7 @@ pip install -e ".[dev,export]"
 pytest -q
 ```
 
-Download MVTec AD or VisA into `dataset/` (or pass `--normal-dir path/to/normal_images` to train on your own folder), then run the five-step CLI:
+Download MVTec AD or VisA into `dataset/` (or pass `--normal-dir path/to/normal_images` to train on your own folder), then run the CLI:
 
 ```bash
 # 1. Train unified or per-class model
@@ -93,7 +97,7 @@ defect-train --model dinomaly --dataset mvtec --data-root dataset/mvtec --catego
 # 2. Calibrate split-conformal pass/fail threshold
 defect-calibrate --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --cal-fraction 0.5 --alpha 0.05 --out artifacts/bottle_conformal.json
 
-# 3. Export to ONNX + TensorRT 11 BF16 with parity gate
+# 3. Export to ONNX + TensorRT 11 BF16 with parity check
 defect-export --checkpoint artifacts/bottle.pt --precision bf16 --onnx-out artifacts/bottle_b1.onnx --engine-out artifacts/bottle_b1_bf16.engine
 
 # 4. Evaluate accuracy and conformal metrics
