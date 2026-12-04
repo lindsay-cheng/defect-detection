@@ -5,7 +5,7 @@ A normal-only visual inspection pipeline for high-mix, fixed-camera setups where
 1. `defect-train`: fit a shared `Dinomaly` model (or `PatchCore` memory bank) on frozen `DINOv2` features from defect-free images (`--normal-dir` or a dataset root).
 2. `defect-calibrate`: hold out a clean normal split to set a per-SKU pass/fail cutoff (`tau`) for a target false-alarm rate (`alpha`), with no defect labels.
 3. `defect-export`: compile to static ONNX and strongly-typed NVIDIA TensorRT 11 (`bf16`), blocking deployment if output error against PyTorch FP32 exceeds `1e-2`.
-4. `defect-inspect`: score new frames against each SKU's `tau`, write defect heatmaps, and alert on score drift (`--check-shift`).
+4. `defect-inspect`: score new frames against each SKU's `tau` and write defect heatmaps.
 
 Because proprietary factory imagery is not public, the benchmarks below evaluate this pipeline on MVTec AD and VisA as stand-in multi-SKU datasets.
 
@@ -63,7 +63,7 @@ It still struggles in two predictable places. Small parts that rotate freely, li
 
 On VisA (`1cls.csv`, i.i.d. splits with 200 calibration images per class), the empirical false-alarm rate lands right on `alpha` (`0.0104`, `0.0426`, `0.0998`), and per-class thresholds add 7.50 to 10.66 points of recall over a pooled cutoff at `alpha >= 0.05`. At `alpha=0.01`, Mondrian loses 1.08 points because 200 images only leave 2 tail samples per class to estimate the 99th percentile.
 
-MVTec AD does not hold the target. The empirical false-alarm rate reaches `0.1071` at `alpha=0.05` (2.1x target), though Mondrian still adds 4.77 points of recall at the same false-alarm rate. Calibration images come from `train/good` and evaluation normals from `test/good`, so the likely cause is a capture difference between those splits that breaks the i.i.d. assumption; this has not been tested directly. To monitor score shift on a live line without defect labels, the saved conformal artifact stores its reference `cal_scores` distribution. Passing `--check-shift` to `defect-inspect` runs a two-sample Kolmogorov-Smirnov test (`p < 0.01`) to alert an operator. Because a score-distribution shift alone cannot separate camera or lighting drift from a sudden burst of real defects, recalibration is not automatic: once an operator confirms the shift is benign and verifies fresh normal frames, `recalibrate_rolling_window` in `conformal.py` refits `tau`.
+MVTec AD does not hold the target. The empirical false-alarm rate reaches `0.1071` at `alpha=0.05` (2.1x target), though Mondrian still adds 4.77 points of recall at the same false-alarm rate. Calibration images come from `train/good` and evaluation normals from `test/good`, so the likely cause is a capture difference between those splits that breaks the i.i.d. assumption; this has not been tested directly.
 
 ### 4. CUDA inference & TensorRT 11 deployment (unified `Dinomaly`, `392x392`)
 
@@ -87,7 +87,6 @@ The GPU kernel is not the end-to-end bottleneck. A local profile of a 900x900 MV
 - This is a standalone reference implementation built to control the strongly-typed TensorRT 11 `BF16` export and parity path directly, instead of wrapping `anomalib`.
 - On a single-product batch line, isolated per-SKU models are safer and swap in milliseconds. A unified model with per-SKU `tau` values only makes sense on high-mix lines or multi-camera edge boxes where SKU metadata comes from the PLC or scanner and keeping dozens of separate TensorRT engines in VRAM is the bottleneck. Without SKU IDs on an unsorted stream, Mondrian falls back to the pooled cutoff.
 - Beating a pooled cutoff only shows that unified anomaly scores are uncalibrated across classes. Against a naive per-class percentile at `n=200` (`alpha=0.05`), split-conformal shifts the cutoff by one rank (`191` vs `190`) to add a finite-sample coverage guarantee and a feasibility guard (`n >= 19` for `alpha=0.05`; at `n=20`, `tau` pins to the sample maximum with wide variance). The saved benchmark JSONs record aggregate FAR only, not worst-case per-class FAR, and the MVTec overshoot has not yet been separated into capture shift vs `D_fit`/`D_cal` near-duplicate overlap.
-- Because `--check-shift` only sees anomaly scores, relying on manual review before calling `recalibrate_rolling_window` reintroduces labeling overhead; a live line needs input-side checks (exposure/focus telemetry or golden-part runs) to separate drift from defect bursts.
 - The `1.99 ms` figure measures an A100 forward pass only, not end-to-end p95/p99 latency on edge hardware (L4, T4, or Jetson). In addition, resizing 2,000-5,000 px camera frames to `392x392` (`28x28` patches) will miss sub-millimeter defects without tiled or two-stage inference.
 
 ## Setup and usage
@@ -116,8 +115,8 @@ defect-export --checkpoint artifacts/bottle.pt --precision bf16 --onnx-out artif
 # 4. Evaluate accuracy and conformal metrics
 defect-bench --model-type dinomaly --checkpoint artifacts/bottle.pt --dataset mvtec --data-root dataset/mvtec --categories bottle --conformal artifacts/bottle_conformal.json
 
-# 5. Inspect images, monitor score shift, and save defect heatmaps
-defect-inspect --backend tensorrt --checkpoint artifacts/bottle_b1_bf16.engine --input-dir path/to/images --conformal artifacts/bottle_conformal.json --check-shift --heatmap-dir artifacts/heatmaps
+# 5. Inspect images and save defect heatmaps
+defect-inspect --backend tensorrt --checkpoint artifacts/bottle_b1_bf16.engine --input-dir path/to/images --conformal artifacts/bottle_conformal.json --heatmap-dir artifacts/heatmaps
 ```
 
 Use `--backend pytorch` (default) or `--backend onnx` in `defect-inspect` when running without TensorRT.
