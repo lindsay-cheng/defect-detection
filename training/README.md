@@ -1,10 +1,8 @@
-# Cloud GPU Training & TensorRT Benchmark (Colab A100 / L4)
+# Cloud GPU Training and TensorRT Benchmark (Colab A100 / L4)
 
 All training, calibration, and TensorRT export code lives in `src/defect_detection/` and `training/run_benchmarks.py`. Checkpoints and per-stage JSON outputs write atomically to Google Drive so interrupted sessions resume from the last completed stage.
 
-## Run on Google Colab (A100 40GB or L4 24GB)
-
-Paste these 3 cells into a Colab GPU runtime:
+## Run on Google Colab
 
 ```python
 from google.colab import drive
@@ -25,10 +23,4 @@ drive.mount("/content/drive")
   --stage all
 ```
 
-## Stages
-
-Run individual stages with `--stage smoke|mvtec|visa|tensorrt`:
-- `smoke`: 2-class (`bottle`, `screw`) Dinomaly pre-flight check (~5 min)
-- `mvtec`: 15-class MVTec AD `Dinomaly` (per-class and unified) + Protocol B 50/50 Mondrian vs Pooled conformal
-- `visa`: 12-class VisA (`split_csv/1cls.csv`) unified `Dinomaly` + `pcb1`/`macaroni2` ablations + Protocol B `n_cal=200` conformal (`alpha in {0.01, 0.05, 0.10}`)
-- `tensorrt`: ONNX Opset 17 export + mixed-precision TensorRT 11 (`BF16`/`FP16` via `torch.amp.autocast` and `BuilderFlag`) parity and latency benchmark vs PyTorch Eager and `torch.compile`
+Run individual stages with `--stage mvtec|visa|tensorrt`.

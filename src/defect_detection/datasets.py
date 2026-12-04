@@ -8,9 +8,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import torch
 from PIL import Image
-from torch.utils.data import Dataset
 
 IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
@@ -57,16 +55,15 @@ class AnomalySample:
     mask_path: Path | None
     label: int
     category: str
-    defect_type: str
 
 
-def preprocess_rgb_array(
-    image_rgb: np.ndarray,
-    resize_size: int,
-    image_size: int,
-    center_crop: bool,
+def preprocess_bgr_image(
+    image_bgr: np.ndarray,
+    resize_size: int = 392,
+    image_size: int = 392,
+    center_crop: bool = False,
 ) -> np.ndarray:
-    pil_img = Image.fromarray(image_rgb)
+    pil_img = Image.fromarray(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB))
     if center_crop and resize_size > image_size:
         resized = pil_img.resize((resize_size, resize_size), Image.Resampling.BICUBIC)
         offset = (resize_size - image_size) // 2
@@ -78,23 +75,11 @@ def preprocess_rgb_array(
     return np.ascontiguousarray(np.transpose(normalized, (2, 0, 1)), dtype=np.float32)
 
 
-def preprocess_bgr_image(
-    image_bgr: np.ndarray,
-    resize_size: int = 448,
-    image_size: int = 392,
-    center_crop: bool = True,
-) -> np.ndarray:
-    rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    return preprocess_rgb_array(
-        rgb, resize_size=resize_size, image_size=image_size, center_crop=center_crop
-    )
-
-
 def load_binary_mask(
     mask_path: Path | None,
-    resize_size: int,
-    image_size: int,
-    center_crop: bool,
+    resize_size: int = 392,
+    image_size: int = 392,
+    center_crop: bool = False,
 ) -> np.ndarray:
     if mask_path is None:
         return np.zeros((image_size, image_size), dtype=np.uint8)
@@ -108,25 +93,7 @@ def load_binary_mask(
         cropped = resized.crop((offset, offset, offset + image_size, offset + image_size))
     else:
         cropped = pil_mask.resize((image_size, image_size), Image.Resampling.NEAREST)
-    arr = np.asarray(cropped, dtype=np.uint8)
-    return (arr > 0).astype(np.uint8)
-
-
-def load_image_tensor(
-    image_path: Path,
-    resize_size: int,
-    image_size: int,
-    center_crop: bool,
-) -> np.ndarray:
-    img_bgr = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
-    if img_bgr is None:
-        raise RuntimeError(f"Failed to read image: {image_path}")
-    return preprocess_bgr_image(
-        img_bgr,
-        resize_size=resize_size,
-        image_size=image_size,
-        center_crop=center_crop,
-    )
+    return (np.asarray(cropped, dtype=np.uint8) > 0).astype(np.uint8)
 
 
 def discover_mvtec_samples(
@@ -142,22 +109,14 @@ def discover_mvtec_samples(
         if not cat_dir.exists():
             raise FileNotFoundError(f"Missing MVTec category directory: {cat_dir}")
         if split == "train":
-            good_dir = cat_dir / "train" / "good"
-            for p in sorted(good_dir.iterdir()):
+            for p in sorted((cat_dir / "train" / "good").iterdir()):
                 if p.suffix.lower() in IMAGE_EXTS:
                     samples.append(
-                        AnomalySample(
-                            image_path=p,
-                            mask_path=None,
-                            label=0,
-                            category=cat,
-                            defect_type="good",
-                        )
+                        AnomalySample(image_path=p, mask_path=None, label=0, category=cat)
                     )
         elif split == "test":
-            test_dir = cat_dir / "test"
             gt_dir = cat_dir / "ground_truth"
-            for defect_dir in sorted(test_dir.iterdir()):
+            for defect_dir in sorted((cat_dir / "test").iterdir()):
                 if not defect_dir.is_dir():
                     continue
                 is_good = defect_dir.name == "good"
@@ -173,7 +132,6 @@ def discover_mvtec_samples(
                             mask_path=mask_path,
                             label=0 if is_good else 1,
                             category=cat,
-                            defect_type=defect_dir.name,
                         )
                     )
         else:
@@ -197,8 +155,7 @@ def discover_visa_samples(
     samples: list[AnomalySample] = []
 
     with open(csv_path, newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
+        for row in csv.DictReader(fh):
             cat = row["object"].strip()
             row_split = row["split"].strip().lower()
             img_rel = row["image"].strip()
@@ -223,36 +180,12 @@ def discover_visa_samples(
                     mask_path=mask_path,
                     label=1 if is_anom else 0,
                     category=cat,
-                    defect_type="anomaly" if is_anom else "normal",
                 )
             )
 
     overlap = train_paths & test_paths
     if overlap:
         raise RuntimeError(f"VisA train/test split leakage detected: {len(overlap)} shared paths")
-    return samples
-
-
-def discover_folder_samples(
-    folder: str | Path,
-    category: str = "custom",
-    label: int = 0,
-) -> list[AnomalySample]:
-    base = Path(folder)
-    if not base.exists():
-        raise FileNotFoundError(f"Missing image directory: {base}")
-    samples: list[AnomalySample] = []
-    for p in sorted(base.rglob("*")):
-        if p.is_file() and p.suffix.lower() in IMAGE_EXTS:
-            samples.append(
-                AnomalySample(
-                    image_path=p,
-                    mask_path=None,
-                    label=label,
-                    category=category,
-                    defect_type="normal" if label == 0 else "anomaly",
-                )
-            )
     return samples
 
 
@@ -281,86 +214,37 @@ def split_normal_calibration(
         else:
             assert cal_fraction is not None
             n_cal = max(1, min(n - 1, int(round(n * cal_fraction))))
-        perm = rng.permutation(n)
-        cal_idx = set(perm[:n_cal].tolist())
+        cal_idx = set(rng.permutation(n)[:n_cal].tolist())
         for idx, sample in enumerate(cat_list):
-            if idx in cal_idx:
-                cal_samples.append(sample)
-            else:
-                fit_samples.append(sample)
+            (cal_samples if idx in cal_idx else fit_samples).append(sample)
     return fit_samples, cal_samples
-
-
-class AnomalyImageDataset(Dataset):
-    def __init__(
-        self,
-        samples: list[AnomalySample],
-        resize_size: int = 448,
-        image_size: int = 392,
-        center_crop: bool = True,
-        verify_anomaly_masks: bool = True,
-    ) -> None:
-        self.samples = samples
-        self.resize_size = resize_size
-        self.image_size = image_size
-        self.center_crop = center_crop
-        self.verify_anomaly_masks = verify_anomaly_masks
-
-    def __len__(self) -> int:
-        return len(self.samples)
-
-    def __getitem__(self, idx: int) -> dict[str, object]:
-        sample = self.samples[idx]
-        image = load_image_tensor(
-            sample.image_path,
-            resize_size=self.resize_size,
-            image_size=self.image_size,
-            center_crop=self.center_crop,
-        )
-        mask = load_binary_mask(
-            sample.mask_path,
-            resize_size=self.resize_size,
-            image_size=self.image_size,
-            center_crop=self.center_crop,
-        )
-        if self.verify_anomaly_masks and sample.label == 1 and int(mask.sum()) == 0:
-            raise RuntimeError(
-                f"Empty post-transform ground truth mask for anomalous sample: {sample.image_path}"
-            )
-        return {
-            "image": torch.from_numpy(image),
-            "mask": torch.from_numpy(mask),
-            "label": sample.label,
-            "category": sample.category,
-            "defect_type": sample.defect_type,
-            "path": str(sample.image_path),
-        }
 
 
 def load_dataset_arrays(
     samples: list[AnomalySample],
-    resize_size: int = 448,
+    resize_size: int = 392,
     image_size: int = 392,
-    center_crop: bool = True,
+    center_crop: bool = False,
     verify_anomaly_masks: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    ds = AnomalyImageDataset(
-        samples=samples,
-        resize_size=resize_size,
-        image_size=image_size,
-        center_crop=center_crop,
-        verify_anomaly_masks=verify_anomaly_masks,
-    )
-    images = np.empty((len(ds), 3, image_size, image_size), dtype=np.float32)
-    masks = np.empty((len(ds), image_size, image_size), dtype=np.uint8)
-    labels = np.empty((len(ds),), dtype=np.int32)
+    n = len(samples)
+    images = np.empty((n, 3, image_size, image_size), dtype=np.float32)
+    masks = np.empty((n, image_size, image_size), dtype=np.uint8)
+    labels = np.empty((n,), dtype=np.int32)
     categories: list[str] = []
-    for i in range(len(ds)):
-        item = ds[i]
-        images[i] = item["image"].numpy()
-        masks[i] = item["mask"].numpy()
-        labels[i] = int(item["label"])
-        categories.append(str(item["category"]))
+    for i, sample in enumerate(samples):
+        img_bgr = cv2.imread(str(sample.image_path), cv2.IMREAD_COLOR)
+        if img_bgr is None:
+            raise RuntimeError(f"Failed to read image: {sample.image_path}")
+        images[i] = preprocess_bgr_image(img_bgr, resize_size, image_size, center_crop)
+        mask = load_binary_mask(sample.mask_path, resize_size, image_size, center_crop)
+        if verify_anomaly_masks and sample.label == 1 and int(mask.sum()) == 0:
+            raise RuntimeError(
+                f"Empty post-transform ground truth mask for anomalous sample: {sample.image_path}"
+            )
+        masks[i] = mask
+        labels[i] = sample.label
+        categories.append(sample.category)
     return images, masks, labels, categories
 
 

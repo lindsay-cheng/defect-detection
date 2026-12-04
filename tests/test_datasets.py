@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from defect_detection.datasets import (
-    AnomalyImageDataset,
     discover_mvtec_samples,
     discover_visa_samples,
     load_dataset_arrays,
@@ -18,8 +17,7 @@ from defect_detection.datasets import (
 
 def _write_img(path: Path, shape: tuple[int, int, int], val: int = 128) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    arr = np.full(shape, val, dtype=np.uint8)
-    cv2.imwrite(str(path), arr)
+    cv2.imwrite(str(path), np.full(shape, val, dtype=np.uint8))
 
 
 def _write_mask(path: Path, mask: np.ndarray) -> None:
@@ -46,9 +44,7 @@ def test_mvtec_discovery_and_split_calibration(tmp_path: Path) -> None:
     assert len(cal_s) == 3
     assert {s.image_path for s in fit_s}.isdisjoint({s.image_path for s in cal_s})
 
-    imgs, masks, labels, cats = load_dataset_arrays(
-        te, resize_size=448, image_size=392, center_crop=True
-    )
+    imgs, masks, labels, cats = load_dataset_arrays(te, 392, 392, False)
     assert imgs.shape == (2, 3, 392, 392)
     assert masks.shape == (2, 392, 392)
     assert labels.tolist() == [1, 0]
@@ -57,7 +53,7 @@ def test_mvtec_discovery_and_split_calibration(tmp_path: Path) -> None:
     assert int(masks[1].sum()) == 0
 
 
-def test_visa_csv_loader_preserves_border_defects_and_integer_masks(tmp_path: Path) -> None:
+def test_visa_csv_loader_preserves_border_defects(tmp_path: Path) -> None:
     csv_path = tmp_path / "split_csv" / "1cls.csv"
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     _write_img(tmp_path / "pcb1" / "Data" / "Images" / "Normal" / "000.png", (100, 150, 3))
@@ -103,9 +99,7 @@ def test_visa_csv_loader_preserves_border_defects_and_integer_masks(tmp_path: Pa
     assert len(tr) == 1
     assert len(te) == 2
 
-    imgs, masks, labels, _ = load_dataset_arrays(
-        te, resize_size=392, image_size=392, center_crop=False
-    )
+    imgs, masks, labels, _ = load_dataset_arrays(te, 392, 392, False)
     assert imgs.shape == (2, 3, 392, 392)
     assert set(np.unique(masks).tolist()).issubset({0, 1})
     anom_idx = int(np.where(labels == 1)[0][0])
@@ -113,6 +107,5 @@ def test_visa_csv_loader_preserves_border_defects_and_integer_masks(tmp_path: Pa
 
     empty_mask = np.zeros((100, 150), dtype=np.uint8)
     _write_mask(tmp_path / "pcb1" / "Data" / "Masks" / "Anomaly" / "002.png", empty_mask)
-    ds_bad = AnomalyImageDataset(te, resize_size=392, image_size=392, center_crop=False)
     with pytest.raises(RuntimeError, match="Empty post-transform ground truth mask"):
-        _ = ds_bad[anom_idx]
+        load_dataset_arrays(te, 392, 392, False, verify_anomaly_masks=True)

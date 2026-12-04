@@ -6,8 +6,35 @@ import numpy as np
 import pytest
 import torch
 
+from defect_detection.dinomaly import (
+    DinomalyConfig,
+    DinomalyModel,
+    DINOv2FeatureExtractor,
+    train_dinomaly,
+)
 from defect_detection.export import OnnxAnomalyRunner, export_dinomaly_onnx, verify_export_parity
-from defect_detection.models import DinomalyConfig, DinomalyModel, train_dinomaly
+from defect_detection.metrics import evaluate_anomaly_predictions
+
+
+def test_dinov2_extractor_and_metrics() -> None:
+    x = torch.randn(2, 3, 392, 392, dtype=torch.float32)
+    ext = DINOv2FeatureExtractor("dinov2_vits14_reg", pretrained=False, image_size=392)
+    maps = ext.extract_multiscale(x)
+    assert len(maps) == 2
+    assert maps[0].shape == (2, 384, 28, 28)
+    assert maps[1].shape == (2, 384, 28, 28)
+
+    labels = np.array([0, 0, 1, 1], dtype=np.int32)
+    scores = np.array([0.1, 0.2, 0.8, 0.9], dtype=np.float32)
+    masks = np.zeros((4, 32, 32), dtype=np.uint8)
+    masks[2, 8:16, 8:16] = 1
+    masks[3, 12:20, 12:20] = 1
+    amaps = np.full((4, 32, 32), 0.1, dtype=np.float32)
+    amaps[2, 8:16, 8:16] = 0.9
+    amaps[3, 12:20, 12:20] = 0.95
+    res = evaluate_anomaly_predictions(labels, scores, masks, amaps)
+    assert res["image_auroc"] == 1.0
+    assert res["pixel_auroc"] == 1.0
 
 
 def test_dinomaly_train_save_load_and_onnx_parity(tmp_path: Path) -> None:

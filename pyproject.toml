@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "defect-detection"
 version = "0.3.0"
-description = "Normal-only visual anomaly detection with Dinomaly, split-conformal calibration, and TensorRT BF16 export"
+description = "Normal-only visual anomaly detection with Dinomaly, per-class conformal calibration, and TensorRT BF16 export"
 requires-python = ">=3.11"
 dependencies = [
     "opencv-python>=4.9.0",
@@ -21,13 +21,6 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0.0", "ruff>=0.6.0", "pre-commit>=3.8.0"]
 export = ["onnx>=1.16.0", "onnxruntime>=1.18.0"]
-
-[project.scripts]
-defect-train = "defect_detection.cli:train_main"
-defect-calibrate = "defect_detection.cli:calibrate_main"
-defect-export = "defect_detection.cli:export_main"
-defect-bench = "defect_detection.cli:bench_main"
-defect-inspect = "defect_detection.cli:inspect_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

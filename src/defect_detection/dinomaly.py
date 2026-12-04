@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -13,14 +14,74 @@ from scipy.ndimage import gaussian_filter
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
 
-from defect_detection.backbones import DINOv2FeatureExtractor, resolve_torch_device
-from defect_detection.datasets import preprocess_bgr_image
+DINOV2_TIMM_NAMES: dict[str, str] = {
+    "dinov2_vits14_reg": "vit_small_patch14_reg4_dinov2.lvd142m",
+}
 
 
-@dataclass
-class AnomalyPrediction:
-    image_score: float
-    anomaly_map: np.ndarray
+def resolve_torch_device(preferred: str | None = None) -> torch.device:
+    if preferred is not None:
+        return torch.device(preferred)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+class DINOv2FeatureExtractor(nn.Module):
+    def __init__(
+        self,
+        backbone_name: str = "dinov2_vits14_reg",
+        pretrained: bool = True,
+        image_size: int = 392,
+        target_layers: tuple[int, ...] = (2, 3, 4, 5, 6, 7, 8, 9),
+        fuse_groups: tuple[tuple[int, ...], ...] = ((0, 1, 2, 3), (4, 5, 6, 7)),
+    ) -> None:
+        super().__init__()
+        if backbone_name not in DINOV2_TIMM_NAMES:
+            raise ValueError(f"Unsupported DINOv2 backbone: {backbone_name}")
+        self.backbone_name = backbone_name
+        self.image_size = image_size
+        self.target_layers = target_layers
+        self.fuse_groups = fuse_groups
+        self.vit = timm.create_model(
+            DINOV2_TIMM_NAMES[backbone_name],
+            pretrained=pretrained,
+            img_size=image_size,
+            dynamic_img_size=False,
+        )
+        for blk in self.vit.blocks:
+            if hasattr(blk, "attn") and hasattr(blk.attn, "fused_attn"):
+                blk.attn.fused_attn = False
+        self.num_prefix_tokens = int(self.vit.num_prefix_tokens)
+        self.embed_dim = int(self.vit.embed_dim)
+        self.grid_size = image_size // 14
+        self.eval()
+        for param in self.parameters():
+            param.requires_grad_(False)
+
+    def extract_multiscale(self, x: torch.Tensor) -> list[torch.Tensor]:
+        toks = self.vit.patch_embed(x)
+        toks = self.vit._pos_embed(toks)
+        toks = self.vit.patch_drop(toks)
+        toks = self.vit.norm_pre(toks)
+        collected: list[torch.Tensor] = []
+        max_layer = max(self.target_layers)
+        target_set = set(self.target_layers)
+        for idx, blk in enumerate(self.vit.blocks):
+            toks = blk(toks)
+            if idx in target_set:
+                collected.append(toks[:, self.num_prefix_tokens :, :])
+            if idx >= max_layer:
+                break
+        b = x.shape[0]
+        g = self.grid_size
+        fused_maps: list[torch.Tensor] = []
+        for group in self.fuse_groups:
+            stacked = torch.stack([collected[i] for i in group], dim=0).mean(dim=0)
+            fused_maps.append(stacked.transpose(1, 2).reshape(b, self.embed_dim, g, g).contiguous())
+        return fused_maps
 
 
 @dataclass(frozen=True)
@@ -66,8 +127,7 @@ class BottleneckMLP(nn.Module):
         self.drop2 = nn.Dropout(drop)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.drop1(self.act(self.fc1(x)))
-        return self.drop2(self.fc2(x))
+        return self.drop2(self.fc2(self.drop1(self.act(self.fc1(x)))))
 
 
 class LinearAttention2(nn.Module):
@@ -88,32 +148,19 @@ class LinearAttention2(nn.Module):
         k = F.elu(qkv[1].float()) + 1.0
         v = qkv[2].float()
         kv = torch.matmul(k.transpose(-2, -1), v)
-        k_sum = k.sum(dim=-2, keepdim=True)
-        denom = torch.matmul(q, k_sum.transpose(-2, -1)) + self.eps
-        out = torch.matmul(q, kv) / denom
-        out = out.transpose(1, 2).reshape(b, n, c).to(x.dtype)
+        denom = torch.matmul(q, k.sum(dim=-2, keepdim=True).transpose(-2, -1)) + self.eps
+        out = (torch.matmul(q, kv) / denom).transpose(1, 2).reshape(b, n, c).to(x.dtype)
         return self.proj(out)
-
-
-class DecoderMLP(nn.Module):
-    def __init__(self, dim: int, mlp_ratio: float = 4.0) -> None:
-        super().__init__()
-        hidden = int(dim * mlp_ratio)
-        self.fc1 = nn.Linear(dim, hidden)
-        self.act = nn.GELU()
-        self.fc2 = nn.Linear(hidden, dim)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.fc2(self.act(self.fc1(x)))
 
 
 class LinearViTBlock(nn.Module):
     def __init__(self, dim: int, num_heads: int = 6, mlp_ratio: float = 4.0) -> None:
         super().__init__()
+        hidden = int(dim * mlp_ratio)
         self.norm1 = FP32LayerNorm(dim, eps=1e-6)
         self.attn = LinearAttention2(dim=dim, num_heads=num_heads, qkv_bias=True, eps=1e-6)
         self.norm2 = FP32LayerNorm(dim, eps=1e-6)
-        self.mlp = DecoderMLP(dim=dim, mlp_ratio=mlp_ratio)
+        self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = x + self.attn(self.norm1(x))
@@ -232,15 +279,13 @@ def hard_mining_cosine_loss(
     for en, de in zip(encoder_maps, decoder_maps, strict=True):
         en_n = F.normalize(en.float(), dim=1, eps=1e-6)
         de_n = F.normalize(de.float(), dim=1, eps=1e-6)
-        dist = 1.0 - (en_n * de_n).sum(dim=1)
-        flat = dist.reshape(-1)
+        flat = (1.0 - (en_n * de_n).sum(dim=1)).reshape(-1)
         if p > 0.0 and flat.numel() > 1:
             thresh = torch.quantile(flat.detach(), min(0.99, max(0.0, p)))
             weights = torch.where(flat.detach() >= thresh, 1.0, easy_weight)
-            scale_loss = (flat * weights).mean()
+            total_loss = total_loss + (flat * weights).mean()
         else:
-            scale_loss = flat.mean()
-        total_loss = total_loss + scale_loss
+            total_loss = total_loss + flat.mean()
     return total_loss / float(len(encoder_maps))
 
 
@@ -298,25 +343,23 @@ class DinomalyModel(nn.Module):
 
     def forward_decoder(self, en_low: torch.Tensor, en_high: torch.Tensor) -> list[torch.Tensor]:
         b, dim, g, _ = en_low.shape
-        bottleneck_in = (0.5 * (en_low + en_high)).reshape(b, dim, g * g).transpose(1, 2)
-        h = self.bottleneck(bottleneck_in)
+        h = self.bottleneck((0.5 * (en_low + en_high)).reshape(b, dim, g * g).transpose(1, 2))
         dec_tokens: list[torch.Tensor] = []
         for blk in self.decoder:
             h = blk(h)
             dec_tokens.append(h)
-
         half = len(dec_tokens) // 2
         high_tok = torch.stack(dec_tokens[:half], dim=0).mean(dim=0)
         low_tok = torch.stack(dec_tokens[half:], dim=0).mean(dim=0)
-        de_low = low_tok.transpose(1, 2).reshape(b, dim, g, g).contiguous()
-        de_high = high_tok.transpose(1, 2).reshape(b, dim, g, g).contiguous()
-        return [de_low, de_high]
+        return [
+            low_tok.transpose(1, 2).reshape(b, dim, g, g).contiguous(),
+            high_tok.transpose(1, 2).reshape(b, dim, g, g).contiguous(),
+        ]
 
     def forward_features(self, x: torch.Tensor) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
         with torch.no_grad():
-            en_maps, _ = self.encoder.extract_multiscale(x)
-        de_maps = self.forward_decoder(en_maps[0], en_maps[1])
-        return en_maps, de_maps
+            en_maps = self.encoder.extract_multiscale(x)
+        return en_maps, self.forward_decoder(en_maps[0], en_maps[1])
 
     def forward_anomaly_grid(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         en_maps, de_maps = self.forward_features(x)
@@ -369,21 +412,6 @@ class DinomalyModel(nn.Module):
             out_maps[i] = up
         return scores_np, out_maps
 
-    def predict_bgr(
-        self,
-        image_bgr: np.ndarray,
-        compute_map: bool = True,
-    ) -> AnomalyPrediction:
-        tensor = preprocess_bgr_image(
-            image_bgr,
-            resize_size=self.config.resize_size,
-            image_size=self.config.image_size,
-            center_crop=self.config.center_crop,
-        )[None, ...]
-        scores, maps = self.predict_tensors(tensor, batch_size=1, compute_maps=compute_map)
-        amap = maps[0] if maps is not None else np.zeros((0, 0), dtype=np.float32)
-        return AnomalyPrediction(image_score=float(scores[0]), anomaly_map=amap)
-
     def save(
         self,
         path: str | Path,
@@ -411,8 +439,7 @@ class DinomalyModel(nn.Module):
         device: str | None = None,
     ) -> DinomalyModel:
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
-        cfg = DinomalyConfig(**ckpt["config"])
-        model = cls(config=cfg, pretrained=pretrained, device=device)
+        model = cls(config=DinomalyConfig(**ckpt["config"]), pretrained=pretrained, device=device)
         model.bottleneck.load_state_dict(ckpt["bottleneck"])
         model.decoder.load_state_dict(ckpt["decoder"])
         model.eval()
@@ -427,13 +454,11 @@ def _extract_cached_encoder_maps(
     storage_dtype: torch.dtype = torch.float16,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     model.encoder.eval()
-    total = int(train_nchw.shape[0])
     lows: list[torch.Tensor] = []
     highs: list[torch.Tensor] = []
-    for start in range(0, total, batch_size):
-        end = min(start + batch_size, total)
-        x = torch.from_numpy(train_nchw[start:end]).to(model.device_obj)
-        en_maps, _ = model.encoder.extract_multiscale(x)
+    for start in range(0, int(train_nchw.shape[0]), batch_size):
+        x = torch.from_numpy(train_nchw[start : start + batch_size]).to(model.device_obj)
+        en_maps = model.encoder.extract_multiscale(x)
         lows.append(en_maps[0].detach().to("cpu", dtype=storage_dtype))
         highs.append(en_maps[1].detach().to("cpu", dtype=storage_dtype))
     return torch.cat(lows, dim=0), torch.cat(highs, dim=0)
@@ -455,7 +480,6 @@ def train_dinomaly(
 
     n_samples = int(train_nchw.shape[0])
     eff_bs = max(1, min(batch_size, n_samples))
-
     est_bytes = n_samples * 2 * model.encoder.embed_dim * (model.grid_size**2) * 2
     use_cache = cache_encoder_features and (est_bytes <= int(max_cache_gb * (1 << 30)))
     if use_cache:
@@ -468,7 +492,6 @@ def train_dinomaly(
         ds = TensorDataset(torch.from_numpy(np.ascontiguousarray(train_nchw, dtype=np.float32)))
 
     loader = DataLoader(ds, batch_size=eff_bs, shuffle=True, drop_last=False)
-
     optimizer = StableAdamW(
         model.trainable_parameters(),
         lr=model.config.lr,
@@ -513,47 +536,21 @@ def train_dinomaly(
 
         step += 1
         p_cur = min(model.config.p_final, model.config.p_final * (float(step) / float(p_warmup)))
-
         optimizer.zero_grad(set_to_none=True)
-        if use_cache:
-            b_low = batch[0].to(model.device_obj, dtype=torch.float32, non_blocking=True)
-            b_high = batch[1].to(model.device_obj, dtype=torch.float32, non_blocking=True)
-            if use_cuda_bf16:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    de_maps = model.forward_decoder(b_low, b_high)
-                    loss = hard_mining_cosine_loss(
-                        [b_low, b_high],
-                        de_maps,
-                        p=p_cur,
-                        easy_weight=model.config.easy_weight,
-                    )
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_cuda_bf16):
+            if use_cache:
+                en_maps = [
+                    batch[0].to(model.device_obj, dtype=torch.float32, non_blocking=True),
+                    batch[1].to(model.device_obj, dtype=torch.float32, non_blocking=True),
+                ]
+                de_maps = model.forward_decoder(en_maps[0], en_maps[1])
             else:
-                de_maps = model.forward_decoder(b_low, b_high)
-                loss = hard_mining_cosine_loss(
-                    [b_low, b_high],
-                    de_maps,
-                    p=p_cur,
-                    easy_weight=model.config.easy_weight,
+                en_maps, de_maps = model.forward_features(
+                    batch[0].to(model.device_obj, non_blocking=True)
                 )
-        else:
-            batch_x = batch[0].to(model.device_obj, non_blocking=True)
-            if use_cuda_bf16:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                    en_maps, de_maps = model.forward_features(batch_x)
-                    loss = hard_mining_cosine_loss(
-                        en_maps,
-                        de_maps,
-                        p=p_cur,
-                        easy_weight=model.config.easy_weight,
-                    )
-            else:
-                en_maps, de_maps = model.forward_features(batch_x)
-                loss = hard_mining_cosine_loss(
-                    en_maps,
-                    de_maps,
-                    p=p_cur,
-                    easy_weight=model.config.easy_weight,
-                )
+            loss = hard_mining_cosine_loss(
+                en_maps, de_maps, p=p_cur, easy_weight=model.config.easy_weight
+            )
 
         loss.backward()
         nn.utils.clip_grad_norm_(model.trainable_parameters(), max_norm=0.5)
@@ -564,7 +561,6 @@ def train_dinomaly(
 
         if log_every > 0 and (step % log_every == 0 or step == total_iters):
             print(f"step={step}/{total_iters} loss={loss_val:.4f} p={p_cur:.2f} lr={lr_cur:.5f}")
-
         if checkpoint_path is not None and save_every > 0 and step % save_every == 0:
             model.save(checkpoint_path, step=step, optimizer_state=optimizer.state_dict())
 

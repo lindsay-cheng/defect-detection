@@ -1,229 +1,60 @@
 from __future__ import annotations
 
-import json
 import math
-from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 
 
-@dataclass(frozen=True)
-class ConformalCalibrationResult:
-    alpha: float
-    n_cal: int
-    feasible: bool
-    quantile_level: float
-    tau: float
-    nominal_coverage: float
-    empirical_cal_coverage: float
-
-
-def min_samples_for_alpha(alpha: float) -> int:
-    if not (0.0 < alpha < 1.0):
-        raise ValueError("alpha must be in (0, 1)")
-    return int(math.ceil(1.0 / alpha)) - 1
-
-
-def calibrate_split_conformal(
-    normal_calibration_scores: np.ndarray,
-    alpha: float = 0.10,
-) -> ConformalCalibrationResult:
-    scores = np.asarray(normal_calibration_scores, dtype=np.float64).reshape(-1)
+def calibrate_threshold(normal_scores: np.ndarray, alpha: float = 0.05) -> float:
+    scores = np.asarray(normal_scores, dtype=np.float64).reshape(-1)
     if scores.size == 0:
-        raise ValueError("normal_calibration_scores must be non-empty")
+        raise ValueError("normal_scores must be non-empty")
     if not (0.0 < alpha < 1.0):
         raise ValueError("alpha must be in (0, 1)")
-
     n = int(scores.size)
     k = int(math.ceil((n + 1) * (1.0 - alpha)))
-    feasible = k <= n
-    q_level = float(k) / float(n)
-    sorted_scores = np.sort(scores)
-    if feasible:
-        tau = float(sorted_scores[max(0, k - 1)])
-        emp_cov = float(np.mean(scores <= tau))
-    else:
-        tau = float("inf")
-        emp_cov = 1.0
+    if k > n:
+        return float("inf")
+    return float(np.sort(scores)[max(0, k - 1)])
 
-    return ConformalCalibrationResult(
-        alpha=float(alpha),
-        n_cal=n,
-        feasible=feasible,
-        quantile_level=min(1.0, q_level),
-        tau=tau,
-        nominal_coverage=float(1.0 - alpha),
-        empirical_cal_coverage=emp_cov,
+
+def calibrate_per_class(
+    scores_by_category: dict[str, np.ndarray],
+    alpha: float = 0.05,
+) -> tuple[dict[str, float], float]:
+    per_cat = {
+        cat: calibrate_threshold(scores_by_category[cat], alpha=alpha)
+        for cat in sorted(scores_by_category)
+    }
+    all_scores = np.concatenate(
+        [np.asarray(scores_by_category[cat], dtype=np.float64).reshape(-1) for cat in per_cat],
+        axis=0,
     )
+    pooled_tau = calibrate_threshold(all_scores, alpha=alpha)
+    return per_cat, pooled_tau
 
 
-class AnomalyConformalGuard:
-    def __init__(
-        self,
-        tau: float,
-        alpha: float = 0.10,
-        n_cal: int = 0,
-    ) -> None:
-        self.tau = float(tau)
-        self.alpha = float(alpha)
-        self.n_cal = int(n_cal)
-
-    def is_anomalous(self, anomaly_score: float) -> bool:
-        return float(anomaly_score) > self.tau
-
-    def verdict(self, anomaly_score: float) -> str:
-        return "anomalous" if self.is_anomalous(anomaly_score) else "normal"
-
-    def save_json(self, path: str | Path, extra: dict | None = None) -> Path:
-        out = Path(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        payload: dict[str, object] = {
-            "mode": "pooled",
-            "tau": self.tau if math.isfinite(self.tau) else "inf",
-            "alpha": self.alpha,
-            "n_cal": self.n_cal,
-        }
-        if extra:
-            payload.update(extra)
-        out.write_text(json.dumps(payload, indent=2))
-        return out
-
-    @classmethod
-    def from_calibration(
-        cls,
-        result: ConformalCalibrationResult,
-    ) -> AnomalyConformalGuard:
-        return cls(
-            tau=result.tau,
-            alpha=result.alpha,
-            n_cal=result.n_cal,
-        )
-
-    @classmethod
-    def from_json(cls, path: str | Path) -> AnomalyConformalGuard | None:
-        p = Path(path)
-        if not p.exists():
-            return None
-        try:
-            data = json.loads(p.read_text())
-            raw_tau = data["tau"]
-            tau = float("inf") if raw_tau == "inf" else float(raw_tau)
-            alpha = float(data.get("alpha", 0.10))
-            n_cal = int(data.get("n_cal", 0))
-        except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError):
-            return None
-        if math.isnan(tau) or tau < 0.0:
-            return None
-        return cls(tau=tau, alpha=alpha, n_cal=n_cal)
-
-
-class MondrianConformalGuard:
-    def __init__(
-        self,
-        per_category: dict[str, AnomalyConformalGuard],
-        pooled_fallback: AnomalyConformalGuard,
-        alpha: float = 0.10,
-    ) -> None:
-        self.per_category = per_category
-        self.pooled_fallback = pooled_fallback
-        self.alpha = float(alpha)
-
-    def guard_for(self, category: str | None) -> AnomalyConformalGuard:
-        if category is not None and category in self.per_category:
-            return self.per_category[category]
-        return self.pooled_fallback
-
-    def is_anomalous(self, anomaly_score: float, category: str | None = None) -> bool:
-        return self.guard_for(category).is_anomalous(anomaly_score)
-
-    def verdict(self, anomaly_score: float, category: str | None = None) -> str:
-        return self.guard_for(category).verdict(anomaly_score)
-
-    @classmethod
-    def fit(
-        cls,
-        scores_by_category: dict[str, np.ndarray],
-        alpha: float = 0.10,
-    ) -> tuple[
-        MondrianConformalGuard, dict[str, ConformalCalibrationResult], ConformalCalibrationResult
-    ]:
-        per_cat_guards: dict[str, AnomalyConformalGuard] = {}
-        per_cat_results: dict[str, ConformalCalibrationResult] = {}
-        all_scores = []
-        for cat in sorted(scores_by_category):
-            arr = np.asarray(scores_by_category[cat], dtype=np.float64).reshape(-1)
-            res = calibrate_split_conformal(arr, alpha=alpha)
-            per_cat_results[cat] = res
-            per_cat_guards[cat] = AnomalyConformalGuard.from_calibration(res)
-            all_scores.append(arr)
-        concat_scores = np.concatenate(all_scores, axis=0)
-        pooled_res = calibrate_split_conformal(concat_scores, alpha=alpha)
-        pooled_guard = AnomalyConformalGuard.from_calibration(pooled_res)
-        return cls(per_cat_guards, pooled_guard, alpha=alpha), per_cat_results, pooled_res
-
-    def save_json(self, path: str | Path, extra: dict | None = None) -> Path:
-        out = Path(path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        pooled_obj: dict[str, object] = {
-            "tau": self.pooled_fallback.tau if math.isfinite(self.pooled_fallback.tau) else "inf",
-            "n_cal": self.pooled_fallback.n_cal,
-        }
-        per_cat_obj: dict[str, dict[str, object]] = {}
-        for cat, g in sorted(self.per_category.items()):
-            per_cat_obj[cat] = {
-                "tau": g.tau if math.isfinite(g.tau) else "inf",
-                "n_cal": g.n_cal,
-            }
-        payload: dict[str, object] = {
-            "mode": "mondrian",
-            "alpha": self.alpha,
-            "pooled": pooled_obj,
-            "per_category": per_cat_obj,
-        }
-        if extra:
-            payload.update(extra)
-        out.write_text(json.dumps(payload, indent=2))
-        return out
-
-    @classmethod
-    def from_json(cls, path: str | Path) -> MondrianConformalGuard:
-        data = json.loads(Path(path).read_text())
-        alpha = float(data["alpha"])
-        p_raw = data["pooled"]["tau"]
-        pooled = AnomalyConformalGuard(
-            tau=float("inf") if p_raw == "inf" else float(p_raw),
-            alpha=alpha,
-            n_cal=int(data["pooled"]["n_cal"]),
-        )
-        per_cat: dict[str, AnomalyConformalGuard] = {}
-        for cat, info in data["per_category"].items():
-            t_raw = info["tau"]
-            per_cat[cat] = AnomalyConformalGuard(
-                tau=float("inf") if t_raw == "inf" else float(t_raw),
-                alpha=alpha,
-                n_cal=int(info["n_cal"]),
-            )
-        return cls(per_category=per_cat, pooled_fallback=pooled, alpha=alpha)
-
-
-def evaluate_conformal_guard(
-    guard: AnomalyConformalGuard | MondrianConformalGuard,
+def evaluate_thresholds(
     labels: np.ndarray,
     scores: np.ndarray,
+    thresholds: float | dict[str, float],
     categories: list[str] | None = None,
+    fallback_tau: float = float("inf"),
 ) -> dict[str, float]:
     y = np.asarray(labels, dtype=np.int32).reshape(-1)
     s = np.asarray(scores, dtype=np.float64).reshape(-1)
-    if isinstance(guard, MondrianConformalGuard):
+    if isinstance(thresholds, dict):
         if categories is None:
-            raise ValueError("categories required for MondrianConformalGuard")
+            raise ValueError("categories required for per-class thresholds")
         preds = np.array(
-            [guard.is_anomalous(float(sc), cat) for sc, cat in zip(s, categories, strict=True)],
+            [
+                float(sc) > thresholds.get(cat, fallback_tau)
+                for sc, cat in zip(s, categories, strict=True)
+            ],
             dtype=np.int32,
         )
     else:
-        preds = np.array([guard.is_anomalous(float(sc)) for sc in s], dtype=np.int32)
+        preds = (s > float(thresholds)).astype(np.int32)
 
     normal_mask = y == 0
     defect_mask = y == 1
