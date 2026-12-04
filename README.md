@@ -1,8 +1,13 @@
 # Industrial Visual Anomaly Detection
 
-Most industrial inspection setups do not have labeled examples of every defect that can appear on a line, so anomaly detectors train on normal parts only and flag deviations.
+A normal-only visual inspection pipeline for high-mix, fixed-camera setups where defect labels are unavailable or incomplete:
 
-This repository trains normal-only visual inspection models in PyTorch (`PatchCore` and `Dinomaly` on a frozen `DINOv2` backbone), sets per-product pass/fail thresholds without defect labels using split-conformal calibration, and exports the unified model to ONNX and NVIDIA TensorRT 11.
+1. `defect-train`: fit a shared `Dinomaly` model (or `PatchCore` memory bank) on frozen `DINOv2` features from defect-free images (`--normal-dir` or a dataset root).
+2. `defect-calibrate`: hold out a clean normal split to set a per-SKU pass/fail cutoff (`tau`) for a target false-alarm rate (`alpha`), with no defect labels.
+3. `defect-export`: compile to static ONNX and strongly-typed NVIDIA TensorRT 11 (`bf16`), blocking deployment if output error against PyTorch FP32 exceeds `1e-2`.
+4. `defect-inspect`: score new frames against each SKU's `tau`, write defect heatmaps, and alert on score drift (`--check-shift`).
+
+Because proprietary factory imagery is not public, the benchmarks below evaluate this pipeline on MVTec AD and VisA as stand-in multi-SKU datasets.
 
 ![MVTec AD Bottle Defect Heatmaps](assets/defect_heatmaps.png)
 *MVTec AD `bottle` test images run through `Dinomaly` with split-conformal calibration (`alpha=0.05`, a 5% target false-alarm rate, threshold `tau=0.142`). Columns show the raw input, ground-truth defect mask, anomaly heatmap, and final overlay with its pass/reject verdict.*
