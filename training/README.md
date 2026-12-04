@@ -29,6 +29,6 @@ drive.mount("/content/drive")
 
 Run individual stages with `--stage smoke|mvtec|visa|tensorrt`:
 - `smoke`: 2-class (`bottle`, `screw`) Dinomaly pre-flight check (~5 min)
-- `mvtec`: 15-class MVTec AD 2x2 (`PatchCore` vs `Dinomaly`, unified vs per-class) + Protocol B 50/50 Mondrian vs Pooled conformal
-- `visa`: 12-class VisA (`split_csv/1cls.csv`) unified Dinomaly + `pcb1`/`macaroni2` ablations + PatchCore + Protocol B `n_cal=200` conformal (`alpha in {0.01, 0.05, 0.10}`)
-- `tensorrt`: ONNX Opset 17 export + strongly-typed TensorRT 11 (`BF16`/`FP16` with FP32-protected LayerNorm & LinearAttention2) parity and latency benchmark vs PyTorch Eager and `torch.compile`
+- `mvtec`: 15-class MVTec AD `Dinomaly` (per-class and unified) + Protocol B 50/50 Mondrian vs Pooled conformal
+- `visa`: 12-class VisA (`split_csv/1cls.csv`) unified `Dinomaly` + `pcb1`/`macaroni2` ablations + Protocol B `n_cal=200` conformal (`alpha in {0.01, 0.05, 0.10}`)
+- `tensorrt`: ONNX Opset 17 export + mixed-precision TensorRT 11 (`BF16`/`FP16` via `torch.amp.autocast` and `BuilderFlag`) parity and latency benchmark vs PyTorch Eager and `torch.compile`

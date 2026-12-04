@@ -10,8 +10,7 @@ import torch.nn as nn
 from scipy.ndimage import gaussian_filter
 
 from defect_detection.datasets import preprocess_bgr_image
-from defect_detection.models.dinomaly import DinomalyModel
-from defect_detection.models.patchcore import AnomalyPrediction
+from defect_detection.models.dinomaly import AnomalyPrediction, DinomalyModel
 
 
 class DinomalyExportWrapper(nn.Module):
@@ -331,62 +330,4 @@ def benchmark_runner_latency(
         "p95_ms": round(float(np.percentile(arr, 95)), 2),
         "p99_ms": round(float(np.percentile(arr, 99)), 2),
         "throughput_ips": round((1000.0 * batch_size) / max(p50, 1e-6), 1),
-    }
-
-
-def benchmark_end_to_end_pipeline(
-    runner,
-    image_bytes: bytes,
-    image_size: int = 392,
-    gaussian_sigma: float = 4.0,
-    warmup: int = 5,
-    iters: int = 30,
-) -> dict[str, float]:
-    buf = np.frombuffer(image_bytes, dtype=np.uint8)
-    for _ in range(warmup):
-        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        tensor = preprocess_bgr_image(
-            bgr, resize_size=image_size, image_size=image_size, center_crop=False
-        )[None, ...]
-        _, grids = runner(tensor)
-        up = cv2.resize(grids[0], (image_size, image_size), interpolation=cv2.INTER_LINEAR)
-        if gaussian_sigma > 0.0:
-            gaussian_filter(up, sigma=gaussian_sigma)
-
-    dec_ms: list[float] = []
-    pre_ms: list[float] = []
-    inf_ms: list[float] = []
-    post_ms: list[float] = []
-    tot_ms: list[float] = []
-    for _ in range(iters):
-        t0 = time.perf_counter()
-        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-        t1 = time.perf_counter()
-        tensor = preprocess_bgr_image(
-            bgr, resize_size=image_size, image_size=image_size, center_crop=False
-        )[None, ...]
-        t2 = time.perf_counter()
-        _, grids = runner(tensor)
-        t3 = time.perf_counter()
-        up = cv2.resize(grids[0], (image_size, image_size), interpolation=cv2.INTER_LINEAR)
-        if gaussian_sigma > 0.0:
-            gaussian_filter(up, sigma=gaussian_sigma)
-        t4 = time.perf_counter()
-        dec_ms.append((t1 - t0) * 1000.0)
-        pre_ms.append((t2 - t1) * 1000.0)
-        inf_ms.append((t3 - t2) * 1000.0)
-        post_ms.append((t4 - t3) * 1000.0)
-        tot_ms.append((t4 - t0) * 1000.0)
-
-    tot = np.asarray(tot_ms, dtype=np.float64)
-    p50 = float(np.percentile(tot, 50))
-    return {
-        "decode_p50_ms": round(float(np.percentile(dec_ms, 50)), 2),
-        "preprocess_p50_ms": round(float(np.percentile(pre_ms, 50)), 2),
-        "infer_p50_ms": round(float(np.percentile(inf_ms, 50)), 2),
-        "postprocess_p50_ms": round(float(np.percentile(post_ms, 50)), 2),
-        "total_p50_ms": round(p50, 2),
-        "total_p95_ms": round(float(np.percentile(tot, 95)), 2),
-        "total_p99_ms": round(float(np.percentile(tot, 99)), 2),
-        "throughput_ips": round(1000.0 / max(p50, 1e-6), 1),
     }

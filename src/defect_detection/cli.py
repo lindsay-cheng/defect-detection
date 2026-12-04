@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from defect_detection.backbones import BACKBONE_SPECS, DINOV2_TIMM_NAMES
+from defect_detection.backbones import DINOV2_TIMM_NAMES
 from defect_detection.conformal import (
     AnomalyConformalGuard,
     MondrianConformalGuard,
@@ -32,18 +32,7 @@ from defect_detection.export import (
     verify_export_parity,
 )
 from defect_detection.metrics import evaluate_anomaly_predictions
-from defect_detection.models import (
-    DinomalyConfig,
-    DinomalyModel,
-    PatchCoreConfig,
-    PatchCoreModel,
-    train_dinomaly,
-)
-
-
-def _dataset_transform_params(backbone: str) -> tuple[int, int, bool]:
-    spec = BACKBONE_SPECS[backbone]
-    return spec.default_image_size, spec.default_image_size, False
+from defect_detection.models import DinomalyConfig, DinomalyModel, train_dinomaly
 
 
 def _discover_samples(
@@ -83,29 +72,21 @@ def _overlay_heatmap(
 
 def train_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="defect-train")
-    parser.add_argument("--model", choices=["patchcore", "dinomaly"], required=True)
-    parser.add_argument("--backbone", choices=list(BACKBONE_SPECS), default="dinov2_vits14_reg")
+    parser.add_argument("--backbone", choices=list(DINOV2_TIMM_NAMES), default="dinov2_vits14_reg")
     parser.add_argument("--dataset", choices=["mvtec", "visa", "custom"], default="mvtec")
     parser.add_argument("--data-root", type=Path, default=None)
     parser.add_argument("--normal-dir", type=Path, default=None)
     parser.add_argument("--categories", nargs="+", default=None)
     parser.add_argument("--cal-fraction", type=float, default=None)
     parser.add_argument("--cal-count", type=int, default=None)
-    parser.add_argument("--unified", action="store_true")
-    parser.add_argument("--coreset-ratio", type=float, default=0.01)
-    parser.add_argument("--max-unified-bank", type=int, default=30000)
     parser.add_argument("--iters", type=int, default=2000)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--decoder-depth", type=int, default=8)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--no-pretrained", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    pretrained = not args.no_pretrained
 
-    if args.model == "dinomaly" and args.backbone not in DINOV2_TIMM_NAMES:
-        raise ValueError(f"Dinomaly requires a DINOv2 backbone, got: {args.backbone}")
-
-    resize_size, image_size, center_crop = _dataset_transform_params(args.backbone)
     samples = _discover_samples(
         args.dataset, args.data_root, args.normal_dir, args.categories, "train"
     )
@@ -113,55 +94,34 @@ def train_main(argv: list[str] | None = None) -> None:
         samples, _ = split_normal_calibration(
             samples, cal_fraction=args.cal_fraction, cal_count=args.cal_count
         )
-    train_x, _, _, cats = load_dataset_arrays(
+    train_x, _, _, _ = load_dataset_arrays(
         samples,
-        resize_size=resize_size,
-        image_size=image_size,
-        center_crop=center_crop,
+        resize_size=392,
+        image_size=392,
+        center_crop=False,
         verify_anomaly_masks=False,
     )
 
-    if args.model == "patchcore":
-        cfg = PatchCoreConfig(
-            backbone_name=args.backbone,
-            resize_size=resize_size,
-            image_size=image_size,
-            center_crop=center_crop,
-            coreset_ratio=args.coreset_ratio,
-            max_unified_bank=args.max_unified_bank,
-        )
-        model = PatchCoreModel(config=cfg, pretrained=pretrained, device=args.device)
-        if args.unified and len(set(cats)) > 1:
-            by_cat: dict[str, list[int]] = {}
-            for i, c in enumerate(cats):
-                by_cat.setdefault(c, []).append(i)
-            tensors_by_cat = {c: train_x[idxs] for c, idxs in by_cat.items()}
-            bank_n = model.fit_stratified_from_tensors(tensors_by_cat, batch_size=args.batch_size)
-        else:
-            bank_n = model.fit_from_tensors(train_x, batch_size=args.batch_size)
-        model.save(args.out)
-        print(json.dumps({"model": "patchcore", "bank_patches": bank_n, "saved": str(args.out)}))
-    else:
-        cfg = DinomalyConfig(
-            backbone_name=args.backbone,
-            resize_size=resize_size,
-            image_size=image_size,
-            center_crop=center_crop,
-        )
-        model = DinomalyModel(config=cfg, pretrained=pretrained, device=args.device)
-        stats = train_dinomaly(
-            model,
-            train_x,
-            total_iters=args.iters,
-            batch_size=args.batch_size,
-            checkpoint_path=args.out,
-        )
-        print(json.dumps({"model": "dinomaly", "saved": str(args.out), **stats}))
+    cfg = DinomalyConfig(
+        backbone_name=args.backbone,
+        resize_size=392,
+        image_size=392,
+        center_crop=False,
+        decoder_depth=args.decoder_depth,
+    )
+    model = DinomalyModel(config=cfg, pretrained=not args.no_pretrained, device=args.device)
+    stats = train_dinomaly(
+        model,
+        train_x,
+        total_iters=args.iters,
+        batch_size=args.batch_size,
+        checkpoint_path=args.out,
+    )
+    print(json.dumps({"model": "dinomaly", "saved": str(args.out), **stats}))
 
 
 def calibrate_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="defect-calibrate")
-    parser.add_argument("--model-type", choices=["patchcore", "dinomaly"], required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--dataset", choices=["mvtec", "visa", "custom"], default="mvtec")
     parser.add_argument("--data-root", type=Path, default=None)
@@ -176,12 +136,10 @@ def calibrate_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-pretrained", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    pretrained = not args.no_pretrained
 
-    if args.model_type == "patchcore":
-        model = PatchCoreModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
-    else:
-        model = DinomalyModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
+    model = DinomalyModel.load(
+        args.checkpoint, pretrained=not args.no_pretrained, device=args.device
+    )
 
     samples = _discover_samples(
         args.dataset, args.data_root, args.normal_dir, args.categories, "train"
@@ -288,7 +246,6 @@ def export_main(argv: list[str] | None = None) -> None:
 
 def bench_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="defect-bench")
-    parser.add_argument("--model-type", choices=["patchcore", "dinomaly"], required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--dataset", choices=["mvtec", "visa"], default="mvtec")
     parser.add_argument("--data-root", type=Path, required=True)
@@ -300,12 +257,10 @@ def bench_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-pro", action="store_true")
     parser.add_argument("--out-json", type=Path, default=None)
     args = parser.parse_args(argv)
-    pretrained = not args.no_pretrained
 
-    if args.model_type == "patchcore":
-        model = PatchCoreModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
-    else:
-        model = DinomalyModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
+    model = DinomalyModel.load(
+        args.checkpoint, pretrained=not args.no_pretrained, device=args.device
+    )
 
     samples = _discover_samples(args.dataset, args.data_root, None, args.categories, "test")
     test_x, test_m, test_y, cats = load_dataset_arrays(
@@ -341,7 +296,6 @@ def bench_main(argv: list[str] | None = None) -> None:
 def inspect_main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="defect-inspect")
     parser.add_argument("--backend", choices=["pytorch", "onnx", "tensorrt"], default="pytorch")
-    parser.add_argument("--model-type", choices=["patchcore", "dinomaly"], default="dinomaly")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--conformal", type=Path, default=None)
@@ -351,16 +305,15 @@ def inspect_main(argv: list[str] | None = None) -> None:
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--no-pretrained", action="store_true")
     args = parser.parse_args(argv)
-    pretrained = not args.no_pretrained
 
     if args.backend == "onnx":
         runner = OnnxAnomalyRunner(args.checkpoint)
     elif args.backend == "tensorrt":
         runner = TensorRTAnomalyRunner(args.checkpoint)
-    elif args.model_type == "patchcore":
-        runner = PatchCoreModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
     else:
-        runner = DinomalyModel.load(args.checkpoint, pretrained=pretrained, device=args.device)
+        runner = DinomalyModel.load(
+            args.checkpoint, pretrained=not args.no_pretrained, device=args.device
+        )
 
     guard = None
     if args.conformal is not None:

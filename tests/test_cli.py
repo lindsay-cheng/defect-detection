@@ -7,7 +7,6 @@ import cv2
 import numpy as np
 
 from defect_detection.cli import bench_main, calibrate_main, export_main, inspect_main, train_main
-from defect_detection.models import DinomalyConfig, DinomalyModel, train_dinomaly
 
 
 def _make_mvtec_fixture(root: Path) -> None:
@@ -37,20 +36,18 @@ def _make_mvtec_fixture(root: Path) -> None:
     cv2.imwrite(str(mask_p), mask)
 
 
-def test_cli_train_calibrate_bench_and_inspect_roundtrip(tmp_path: Path) -> None:
+def test_cli_train_calibrate_export_bench_and_inspect_roundtrip(tmp_path: Path) -> None:
     data_root = tmp_path / "mvtec"
     _make_mvtec_fixture(data_root)
-    ckpt = tmp_path / "pc.npz"
+    ckpt = tmp_path / "dinomaly.pt"
     conf = tmp_path / "conf.json"
     out_json = tmp_path / "bench.json"
-    heatmaps = tmp_path / "heatmaps"
+    onnx_out = tmp_path / "dinomaly.onnx"
+    pt_heatmaps = tmp_path / "pt_heatmaps"
+    onnx_heatmaps = tmp_path / "onnx_heatmaps"
 
     train_main(
         [
-            "--model",
-            "patchcore",
-            "--backbone",
-            "resnet18",
             "--dataset",
             "mvtec",
             "--data-root",
@@ -59,9 +56,11 @@ def test_cli_train_calibrate_bench_and_inspect_roundtrip(tmp_path: Path) -> None
             "bottle",
             "--cal-fraction",
             "0.5",
-            "--coreset-ratio",
-            "0.1",
+            "--iters",
+            "2",
             "--batch-size",
+            "2",
+            "--decoder-depth",
             "2",
             "--device",
             "cpu",
@@ -74,8 +73,6 @@ def test_cli_train_calibrate_bench_and_inspect_roundtrip(tmp_path: Path) -> None
 
     calibrate_main(
         [
-            "--model-type",
-            "patchcore",
             "--checkpoint",
             str(ckpt),
             "--dataset",
@@ -99,8 +96,6 @@ def test_cli_train_calibrate_bench_and_inspect_roundtrip(tmp_path: Path) -> None
 
     bench_main(
         [
-            "--model-type",
-            "patchcore",
             "--checkpoint",
             str(ckpt),
             "--dataset",
@@ -125,8 +120,6 @@ def test_cli_train_calibrate_bench_and_inspect_roundtrip(tmp_path: Path) -> None
 
     inspect_main(
         [
-            "--model-type",
-            "patchcore",
             "--checkpoint",
             str(ckpt),
             "--input-dir",
@@ -134,34 +127,13 @@ def test_cli_train_calibrate_bench_and_inspect_roundtrip(tmp_path: Path) -> None
             "--conformal",
             str(conf),
             "--heatmap-dir",
-            str(heatmaps),
+            str(pt_heatmaps),
             "--device",
             "cpu",
             "--no-pretrained",
         ]
     )
-    assert len(list(heatmaps.glob("*_heatmap.png"))) == 1
-
-
-def test_cli_export_and_onnx_inspect_roundtrip(tmp_path: Path) -> None:
-    data_root = tmp_path / "mvtec"
-    _make_mvtec_fixture(data_root)
-    ckpt = tmp_path / "dinomaly.pt"
-    onnx_out = tmp_path / "dinomaly.onnx"
-    heatmaps = tmp_path / "onnx_heatmaps"
-
-    cfg = DinomalyConfig(
-        backbone_name="dinov2_vits14_reg",
-        decoder_depth=2,
-        warmup_iters=1,
-        lr=1e-3,
-        final_lr=1e-4,
-        gaussian_sigma=1.0,
-    )
-    model = DinomalyModel(config=cfg, pretrained=False, device="cpu")
-    rng = np.random.default_rng(2)
-    train_x = rng.standard_normal((2, 3, 392, 392)).astype(np.float32) * 0.1
-    train_dinomaly(model, train_x, total_iters=2, batch_size=2, checkpoint_path=ckpt, log_every=0)
+    assert len(list(pt_heatmaps.glob("*_heatmap.png"))) == 1
 
     export_main(
         [
@@ -187,7 +159,7 @@ def test_cli_export_and_onnx_inspect_roundtrip(tmp_path: Path) -> None:
             "--input-dir",
             str(data_root / "bottle" / "test" / "broken"),
             "--heatmap-dir",
-            str(heatmaps),
+            str(onnx_heatmaps),
         ]
     )
-    assert len(list(heatmaps.glob("*_heatmap.png"))) == 1
+    assert len(list(onnx_heatmaps.glob("*_heatmap.png"))) == 1

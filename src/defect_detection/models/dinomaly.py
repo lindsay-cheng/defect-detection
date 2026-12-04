@@ -15,7 +15,12 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from defect_detection.backbones import DINOv2FeatureExtractor, resolve_torch_device
 from defect_detection.datasets import preprocess_bgr_image
-from defect_detection.models.patchcore import AnomalyPrediction
+
+
+@dataclass
+class AnomalyPrediction:
+    image_score: float
+    anomaly_map: np.ndarray
 
 
 @dataclass(frozen=True)

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import beta
 
 
 @dataclass(frozen=True)
@@ -18,8 +17,6 @@ class ConformalCalibrationResult:
     tau: float
     nominal_coverage: float
     empirical_cal_coverage: float
-    beta_coverage_ci95_low: float
-    beta_coverage_ci95_high: float
 
 
 def min_samples_for_alpha(alpha: float) -> int:
@@ -46,15 +43,9 @@ def calibrate_split_conformal(
     if feasible:
         tau = float(sorted_scores[max(0, k - 1)])
         emp_cov = float(np.mean(scores <= tau))
-        a_param = float(k)
-        b_param = float(max(1, n + 1 - k))
-        ci_low = float(beta.ppf(0.025, a_param, b_param)) if k < n else 1.0
-        ci_high = float(beta.ppf(0.975, a_param, b_param)) if k < n else 1.0
     else:
         tau = float("inf")
         emp_cov = 1.0
-        ci_low = 1.0
-        ci_high = 1.0
 
     return ConformalCalibrationResult(
         alpha=float(alpha),
@@ -64,8 +55,6 @@ def calibrate_split_conformal(
         tau=tau,
         nominal_coverage=float(1.0 - alpha),
         empirical_cal_coverage=emp_cov,
-        beta_coverage_ci95_low=ci_low,
-        beta_coverage_ci95_high=ci_high,
     )
 
 
@@ -127,23 +116,6 @@ class AnomalyConformalGuard:
         if math.isnan(tau) or tau < 0.0:
             return None
         return cls(tau=tau, alpha=alpha, n_cal=n_cal)
-
-    def to_dict(self) -> dict:
-        return asdict(
-            ConformalCalibrationResult(
-                alpha=self.alpha,
-                n_cal=self.n_cal,
-                feasible=math.isfinite(self.tau),
-                quantile_level=min(
-                    1.0, math.ceil((self.n_cal + 1) * (1.0 - self.alpha)) / max(1, self.n_cal)
-                ),
-                tau=self.tau,
-                nominal_coverage=1.0 - self.alpha,
-                empirical_cal_coverage=1.0 - self.alpha,
-                beta_coverage_ci95_low=0.0,
-                beta_coverage_ci95_high=1.0,
-            )
-        )
 
 
 class MondrianConformalGuard:

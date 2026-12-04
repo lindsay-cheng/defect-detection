@@ -28,20 +28,13 @@ from defect_detection.datasets import (
 from defect_detection.export import (
     OnnxAnomalyRunner,
     TensorRTAnomalyRunner,
-    benchmark_end_to_end_pipeline,
     benchmark_runner_latency,
     build_tensorrt_engine,
     export_dinomaly_onnx,
     verify_export_parity,
 )
 from defect_detection.metrics import evaluate_anomaly_predictions
-from defect_detection.models import (
-    DinomalyConfig,
-    DinomalyModel,
-    PatchCoreConfig,
-    PatchCoreModel,
-    train_dinomaly,
-)
+from defect_detection.models import DinomalyConfig, DinomalyModel, train_dinomaly
 
 
 def _save_json(path: Path, payload: dict) -> None:
@@ -137,88 +130,6 @@ def run_mvtec_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dic
     summary: dict[str, object] = (
         json.loads(summary_path.read_text()) if summary_path.exists() else {}
     )
-
-    for backbone_name, resize_s, img_s in [
-        ("wide_resnet50_2", 224, 224),
-        ("dinov2_vits14_reg", 392, 392),
-    ]:
-        key = f"patchcore_per_class_{backbone_name}"
-        if key not in summary:
-            per_cat = {}
-            t0 = time.perf_counter()
-            for idx, cat in enumerate(MVTEC_CATEGORIES, start=1):
-                print(f"[mvtec {key}] ({idx}/{len(MVTEC_CATEGORIES)}) {cat}")
-                tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
-                te = discover_mvtec_samples(mvtec_dir, [cat], "test")
-                tr_x, _, _, _ = load_dataset_arrays(tr, resize_s, img_s, False, False)
-                te_x, te_m, te_y, _ = load_dataset_arrays(te, resize_s, img_s, False, True)
-                cfg = PatchCoreConfig(
-                    backbone_name=backbone_name,
-                    resize_size=resize_s,
-                    image_size=img_s,
-                    center_crop=False,
-                    coreset_ratio=0.01,
-                )
-                pc = PatchCoreModel(cfg, pretrained=True)
-                bank_n = pc.fit_from_tensors(tr_x, batch_size=batch_size)
-                sc, am = pc.predict_tensors(te_x, batch_size=batch_size, compute_maps=True)
-                m = evaluate_anomaly_predictions(te_y, sc, te_m, am, compute_pro=True)
-                per_cat[cat] = {"bank_patches": bank_n, **m}
-            mean_m = {
-                k: round(float(np.mean([per_cat[c][k] for c in MVTEC_CATEGORIES])), 4)
-                for k in ["image_auroc", "pixel_auroc", "aupro_030", "f1_max"]
-            }
-            summary[key] = {
-                "elapsed_sec": round(time.perf_counter() - t0, 1),
-                "mean": mean_m,
-                "per_category": per_cat,
-            }
-            _save_json(summary_path, summary)
-
-    if "patchcore_unified_dinov2_vits14_reg" not in summary:
-        t0 = time.perf_counter()
-        tr_by_cat = {}
-        te_all_x, te_all_m, te_all_y, te_all_c = [], [], [], []
-        for cat in MVTEC_CATEGORIES:
-            tr = discover_mvtec_samples(mvtec_dir, [cat], "train")
-            te = discover_mvtec_samples(mvtec_dir, [cat], "test")
-            tr_x, _, _, _ = load_dataset_arrays(tr, 392, 392, False, False)
-            te_x, te_m, te_y, te_c = load_dataset_arrays(te, 392, 392, False, True)
-            tr_by_cat[cat] = tr_x
-            te_all_x.append(te_x)
-            te_all_m.append(te_m)
-            te_all_y.append(te_y)
-            te_all_c.extend(te_c)
-        cfg = PatchCoreConfig(
-            backbone_name="dinov2_vits14_reg",
-            resize_size=392,
-            image_size=392,
-            center_crop=False,
-            max_unified_bank=30000,
-        )
-        pc_u = PatchCoreModel(cfg, pretrained=True)
-        bank_n = pc_u.fit_stratified_from_tensors(tr_by_cat, batch_size=batch_size)
-        pc_u.save(ckpt_dir / "patchcore_unified_vits14.npz")
-        sc, am = pc_u.predict_tensors(
-            np.concatenate(te_all_x, axis=0), batch_size=batch_size, compute_maps=True
-        )
-        assert am is not None
-        eval_res = _eval_by_category(
-            te_all_c,
-            np.concatenate(te_all_y, axis=0),
-            sc,
-            np.concatenate(te_all_m, axis=0),
-            am,
-            compute_pro=True,
-        )
-        summary["patchcore_unified_dinov2_vits14_reg"] = {
-            "bank_patches": bank_n,
-            "elapsed_sec": round(time.perf_counter() - t0, 1),
-            **eval_res,
-        }
-        _save_json(summary_path, summary)
-        del tr_by_cat, te_all_x, te_all_m, pc_u
-        gc.collect()
 
     if "dinomaly_per_class_vits14" not in summary:
         per_cat = {}
@@ -377,82 +288,6 @@ def run_visa_suite(data_root: Path, out_dir: Path, batch_size: int = 16) -> dict
     summary: dict[str, object] = (
         json.loads(summary_path.read_text()) if summary_path.exists() else {}
     )
-
-    if "patchcore_per_class_dinov2_vits14_reg" not in summary:
-        per_cat = {}
-        t0 = time.perf_counter()
-        for cat in VISA_CATEGORIES:
-            tr = discover_visa_samples(visa_dir, [cat], "train")
-            te = discover_visa_samples(visa_dir, [cat], "test")
-            tr_x, _, _, _ = load_dataset_arrays(tr, 392, 392, False, False)
-            te_x, te_m, te_y, _ = load_dataset_arrays(te, 392, 392, False, True)
-            cfg = PatchCoreConfig(
-                backbone_name="dinov2_vits14_reg",
-                resize_size=392,
-                image_size=392,
-                center_crop=False,
-                coreset_ratio=0.01,
-            )
-            pc = PatchCoreModel(cfg, pretrained=True)
-            bank_n = pc.fit_from_tensors(tr_x, batch_size=batch_size)
-            sc, am = pc.predict_tensors(te_x, batch_size=batch_size, compute_maps=True)
-            m = evaluate_anomaly_predictions(te_y, sc, te_m, am, compute_pro=True)
-            per_cat[cat] = {"bank_patches": bank_n, **m}
-        mean_m = {
-            k: round(float(np.mean([per_cat[c][k] for c in VISA_CATEGORIES])), 4)
-            for k in ["image_auroc", "pixel_auroc", "aupro_030", "f1_max"]
-        }
-        summary["patchcore_per_class_dinov2_vits14_reg"] = {
-            "elapsed_sec": round(time.perf_counter() - t0, 1),
-            "mean": mean_m,
-            "per_category": per_cat,
-        }
-        _save_json(summary_path, summary)
-
-    if "patchcore_unified_dinov2_vits14_reg" not in summary:
-        t0 = time.perf_counter()
-        tr_by_cat = {}
-        te_all_x, te_all_m, te_all_y, te_all_c = [], [], [], []
-        for cat in VISA_CATEGORIES:
-            tr = discover_visa_samples(visa_dir, [cat], "train")
-            te = discover_visa_samples(visa_dir, [cat], "test")
-            tr_x, _, _, _ = load_dataset_arrays(tr, 392, 392, False, False)
-            te_x, te_m, te_y, te_c = load_dataset_arrays(te, 392, 392, False, True)
-            tr_by_cat[cat] = tr_x
-            te_all_x.append(te_x)
-            te_all_m.append(te_m)
-            te_all_y.append(te_y)
-            te_all_c.extend(te_c)
-        cfg = PatchCoreConfig(
-            backbone_name="dinov2_vits14_reg",
-            resize_size=392,
-            image_size=392,
-            center_crop=False,
-            max_unified_bank=36000,
-        )
-        pc_u = PatchCoreModel(cfg, pretrained=True)
-        bank_n = pc_u.fit_stratified_from_tensors(tr_by_cat, batch_size=batch_size)
-        pc_u.save(ckpt_dir / "visa_patchcore_unified_vits14.npz")
-        sc, am = pc_u.predict_tensors(
-            np.concatenate(te_all_x, axis=0), batch_size=batch_size, compute_maps=True
-        )
-        assert am is not None
-        eval_res = _eval_by_category(
-            te_all_c,
-            np.concatenate(te_all_y, axis=0),
-            sc,
-            np.concatenate(te_all_m, axis=0),
-            am,
-            compute_pro=True,
-        )
-        summary["patchcore_unified_dinov2_vits14_reg"] = {
-            "bank_patches": bank_n,
-            "elapsed_sec": round(time.perf_counter() - t0, 1),
-            **eval_res,
-        }
-        _save_json(summary_path, summary)
-        del tr_by_cat, te_all_x, te_all_m, pc_u
-        gc.collect()
 
     if "dinomaly_unified_vits14" not in summary:
         t0 = time.perf_counter()
@@ -663,20 +498,6 @@ def run_tensorrt_benchmark(out_dir: Path) -> dict:
             row["trt_bf16_latency"] = benchmark_runner_latency(
                 _trt_bf16_cuda, sample, _sync_cuda, 15, 100
             )
-            if bs == 1:
-                import cv2
-
-                synthetic_bgr = np.full((392, 392, 3), 128, dtype=np.uint8)
-                ok, enc = cv2.imencode(".png", synthetic_bgr)
-                if ok:
-                    row["trt_bf16_end_to_end"] = benchmark_end_to_end_pipeline(
-                        trt_bf16_runner,
-                        enc.tobytes(),
-                        image_size=392,
-                        gaussian_sigma=model.config.gaussian_sigma,
-                        warmup=10,
-                        iters=50,
-                    )
 
         report["batches"][str(bs)] = row
 
@@ -701,10 +522,10 @@ def main() -> None:
         smoke = run_smoke_preflight(args.data_root, args.out_dir, batch_size=args.batch_size)
         print(json.dumps(smoke, indent=2))
     if args.stage in ("all", "mvtec"):
-        print("Running Stage 1: MVTec AD 15-class 2x2 + Protocol B Conformal...")
+        print("Running Stage 1: MVTec AD 15-class Dinomaly + Conformal...")
         run_mvtec_suite(args.data_root, args.out_dir, batch_size=args.batch_size)
     if args.stage in ("all", "visa"):
-        print("Running Stage 2: VisA 12-class + Protocol B Conformal...")
+        print("Running Stage 2: VisA 12-class Dinomaly + Conformal...")
         run_visa_suite(args.data_root, args.out_dir, batch_size=args.batch_size)
     if args.stage in ("all", "tensorrt"):
         print("Running Stage 3: CUDA PyTorch vs TensorRT Benchmark...")

@@ -2,14 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import cv2
 import numpy as np
 import pytest
 import torch
 
 from defect_detection.export import (
     OnnxAnomalyRunner,
-    benchmark_end_to_end_pipeline,
     benchmark_runner_latency,
     export_dinomaly_onnx,
     verify_export_parity,
@@ -49,7 +47,7 @@ def test_onnx_export_parity_pass_and_nan_rejection(tmp_path: Path) -> None:
     assert bad["passed"] is False
 
 
-def test_onnx_runner_predict_bgr_and_end_to_end_benchmark(tmp_path: Path) -> None:
+def test_onnx_runner_predict_bgr_and_latency(tmp_path: Path) -> None:
     model = _tiny_dinomaly()
     onnx_path = export_dinomaly_onnx(model, tmp_path / "model.onnx", batch_size=1, opset_version=17)
     runner = OnnxAnomalyRunner(onnx_path, providers=["CPUExecutionProvider"])
@@ -75,24 +73,3 @@ def test_onnx_runner_predict_bgr_and_end_to_end_benchmark(tmp_path: Path) -> Non
     )
     assert lat["p50_ms"] > 0.0
     assert lat["throughput_ips"] > 0.0
-
-    ok, encoded = cv2.imencode(".png", img_bgr)
-    assert ok
-    e2e = benchmark_end_to_end_pipeline(
-        runner,
-        encoded.tobytes(),
-        image_size=392,
-        gaussian_sigma=1.5,
-        warmup=1,
-        iters=3,
-    )
-    for key in (
-        "decode_p50_ms",
-        "preprocess_p50_ms",
-        "infer_p50_ms",
-        "postprocess_p50_ms",
-        "total_p50_ms",
-        "total_p99_ms",
-        "throughput_ips",
-    ):
-        assert np.isfinite(e2e[key]) and e2e[key] > 0.0
