@@ -1,6 +1,6 @@
 # Industrial Visual Anomaly Detection
 
-On a real inspection line, the one thing you do not have is a labeled dataset of every defect that might show up. A glass bottle can chip on the rim, crack along the base, or pick up stray debris in ways you have never photographed before. The practical way around that is to train only on normal parts and flag anything that fails to match them.
+Most industrial inspection setups do not have labeled examples of every defect that can appear on a line, so anomaly detectors train on normal parts only and flag deviations.
 
 This repository trains normal-only visual inspection models in PyTorch (`PatchCore` and `Dinomaly` on a frozen `DINOv2` backbone), sets per-product pass/fail thresholds without defect labels using split-conformal calibration, and exports the unified model to ONNX and NVIDIA TensorRT 11.
 
@@ -76,6 +76,14 @@ Timings below measure the on-device GPU forward pass (`forward_anomaly_grid`) on
 TensorRT `FP16` looks fast on paper at 2.40 ms, but the parity check caught it producing `NaN`, even with 531 of 1,977 layers (normalization, attention, and reductions) forced to FP32. The likely cause is an activation exceeding FP16's `65,504` maximum, though activation magnitudes were not measured. Switching to strongly-typed `BF16`, which keeps FP32's exponent range, passes parity and finishes in 1.99 ms p50 at batch 1 (`7.18x` faster than Eager FP32 and `3.06x` faster than `torch.compile`) and 1,150.1 img/s at batch 8 (`6.44x` over Eager).
 
 The GPU kernel is not the end-to-end bottleneck. A local profile of a 900x900 MVTec `bottle` PNG on an Apple M4 Air (`benchmarks/results/mvtec_bottle_mps.json`) takes `107.24 ms` p50 (`136.16 ms` p99): `16.42 ms` PNG decode (`cv2.imdecode`), `7.48 ms` resize/normalize, `79.95 ms` MPS forward pass, and `2.49 ms` upsample/blur. CPU pre- and post-processing alone (`26.39 ms`) takes roughly 13x longer than the `1.99 ms` A100 TensorRT kernel, so L4, T4, or Jetson deployments need GPU-side decode and preprocessing (such as nvJPEG/DALI and GPU Gaussian blur) to actually see that speedup.
+
+## Scope and tradeoffs
+
+- This is a standalone reference implementation built to control the strongly-typed TensorRT 11 `BF16` export and parity path directly, instead of wrapping `anomalib`.
+- On a single-product batch line, isolated per-SKU models are safer and swap in milliseconds. A unified model with per-SKU `tau` values only makes sense on high-mix lines or multi-camera edge boxes where SKU metadata comes from the PLC or scanner and keeping dozens of separate TensorRT engines in VRAM is the bottleneck. Without SKU IDs on an unsorted stream, Mondrian falls back to the pooled cutoff.
+- Beating a pooled cutoff only shows that unified anomaly scores are uncalibrated across classes. Against a naive per-class percentile at `n=200` (`alpha=0.05`), split-conformal shifts the cutoff by one rank (`191` vs `190`) to add a finite-sample coverage guarantee and a feasibility guard (`n >= 19` for `alpha=0.05`; at `n=20`, `tau` pins to the sample maximum with wide variance). The saved benchmark JSONs record aggregate FAR only, not worst-case per-class FAR, and the MVTec overshoot has not yet been separated into capture shift vs `D_fit`/`D_cal` near-duplicate overlap.
+- Because `--check-shift` only sees anomaly scores, relying on manual review before calling `recalibrate_rolling_window` reintroduces labeling overhead; a live line needs input-side checks (exposure/focus telemetry or golden-part runs) to separate drift from defect bursts.
+- The `1.99 ms` figure measures an A100 forward pass only, not end-to-end p95/p99 latency on edge hardware (L4, T4, or Jetson). In addition, resizing 2,000-5,000 px camera frames to `392x392` (`28x28` patches) will miss sub-millimeter defects without tiled or two-stage inference.
 
 ## Setup and usage
 
